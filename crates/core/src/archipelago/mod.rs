@@ -235,7 +235,7 @@ pub fn prepare_launch_with(profile: &Path, game: &Game, ap: &ApProfile, recipes:
         let mut out = Prepared::default();
         let here = ap.enabled && ap.is_complete() && !(ap.role == Role::Join && entry.host_only);
         if here && ap.auto_connect {
-            connect::write_connect_file(profile, &game_side(ap), &entry.archipelago_game)?;
+            connect::write_connect_file(profile, &game_side(ap), ap, &entry.archipelago_game)?;
             out.connect_file = true;
         } else {
             connect::remove_connect_file(profile)?;
@@ -594,6 +594,17 @@ mod tests {
         assert!(!plugin.exists());
         let f: connect::ConnectFile = serde_json::from_str(&fs::read_to_string(connect::connect_file(profile)).unwrap()).unwrap();
         assert_eq!((f.host.as_str(), f.port, f.slot.as_str(), f.password.as_str()), ("127.0.0.1", 40000, "Player One", ""));
+        // the real server, for mods that hand the connection on to players without Kastrel
+        assert_eq!((f.server_host.as_str(), f.server_port), ("archipelago.gg", 38281));
+        assert!(!fs::read_to_string(connect::connect_file(profile)).unwrap().contains("pw = 1"));
+
+        // a game where every player connects (APLC): joining players get their own file too
+        let mut every = index.clone();
+        every.games.get_mut("lethal-company").unwrap().host_only = false;
+        let joining = ApProfile { role: Role::Join, ..host.clone() };
+        assert!(prepare_launch_with(profile, &lc, &joining, &Recipes::bundled(), &every).unwrap().connect_file);
+        let f: connect::ConnectFile = serde_json::from_str(&fs::read_to_string(connect::connect_file(profile)).unwrap()).unwrap();
+        assert_eq!((f.port, f.role), (40000, Role::Join));
 
         // joining a host-only game, or Archipelago off: no file
         let join = ApProfile { role: Role::Join, ..host.clone() };

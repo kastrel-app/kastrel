@@ -452,6 +452,7 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
         let p = w.pal;
         let f = form.borrow().clone();
         let recipe = w.ap_recipe();
+        let entry = w.ap_entry();
         let game = w.game.clone();
         let running = w.ap_check.running;
         let outcome = w.ap_check.outcome.clone();
@@ -587,7 +588,10 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             );
 
             // who connects
-            let host_only = recipe.as_ref().is_none_or(|r| r.host_only);
+            let host_only = match &entry {
+                Some(e) => e.host_only,
+                None => recipe.as_ref().is_none_or(|r| r.host_only),
+            };
             if host_only {
                 let (f1, f2) = (form.clone(), form.clone());
                 body = body.child(field_label(&p, tr("Who starts the lobby?"))).child(
@@ -609,7 +613,8 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             if let (Some(g), Some(e)) = (&game, &entered) {
                 let recipes = Recipes::current();
                 let delivery = ap::delivery(g, e, &recipes);
-                let has_bridge = recipe.as_ref().and_then(|r| r.bridge.as_ref()).is_some_and(|b| b.supports(g));
+                // automatic: an Archipelago Connect entry, or a recipe with the bridge
+                let has_bridge = entry.is_some() || recipe.as_ref().and_then(|r| r.bridge.as_ref()).is_some_and(|b| b.supports(g));
                 let joining = e.role == Role::Join && host_only;
                 let text = match (delivery, recipe.is_some(), joining) {
                     (_, _, true) => tr("You join a friend, so your game does not connect. The companion window still shows everything."),
@@ -643,7 +648,7 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                         f3.borrow_mut().auto_connect = *c;
                         window.refresh()
                     }));
-                    if recipe.as_ref().is_some_and(|r| !r.tested) && f.auto_connect {
+                    if entry.is_none() && recipe.as_ref().is_some_and(|r| !r.tested) && f.auto_connect {
                         info = info.child(div().text_xs().text_color(p.dim).child(tr("Automatic connecting for this game is new and not confirmed by players yet. If it does not work, connect in the game as usual.")));
                     }
                 }

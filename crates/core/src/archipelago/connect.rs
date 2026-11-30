@@ -209,14 +209,27 @@ pub struct ConnectFile {
     pub password: String,
     pub game: String,
     pub role: Role,
+    /// Where the multiworld itself is, for mods that hand the host's connection on to players
+    /// without Kastrel (no password: that stays with the proxy).
+    #[serde(default, rename = "serverHost", skip_serializing_if = "String::is_empty")]
+    pub server_host: String,
+    #[serde(default, rename = "serverPort", skip_serializing_if = "is_zero")]
+    pub server_port: u16,
+}
+
+fn is_zero(p: &u16) -> bool {
+    *p == 0
 }
 
 pub fn connect_file(profile: &Path) -> PathBuf {
     local_dir(profile).join(CONNECT_FILE)
 }
 
-/// Tell the game's mods where to connect. `ap` is the connection as the game gets it (the proxy).
-pub fn write_connect_file(profile: &Path, ap: &ApProfile, archipelago_game: &str) -> Result<()> {
+/// Tell the game's mods where to connect. `game_side` is the connection as the game gets it (the
+/// proxy), `real` the profile's own (only its server address goes into the file).
+pub fn write_connect_file(profile: &Path, game_side: &ApProfile, real: &ApProfile, archipelago_game: &str) -> Result<()> {
+    let ap = game_side;
+    let proxied = real.host.trim() != ap.host.trim() || real.port != ap.port;
     let f = ConnectFile {
         protocol: 1,
         host: ap.host.trim().to_string(),
@@ -225,6 +238,8 @@ pub fn write_connect_file(profile: &Path, ap: &ApProfile, archipelago_game: &str
         password: ap.password.clone(),
         game: archipelago_game.to_string(),
         role: ap.role,
+        server_host: if proxied { real.host.trim().to_string() } else { String::new() },
+        server_port: if proxied { real.port } else { 0 },
     };
     let text = serde_json::to_string_pretty(&f)?;
     let file = connect_file(profile);
@@ -294,7 +309,8 @@ mod tests {
     fn connect_file_has_no_password_through_the_proxy() {
         let tmp = tempfile::tempdir().unwrap();
         let ap = ApProfile { host: "127.0.0.1".into(), port: 38281, slot: "Player One".into(), password: String::new(), role: Role::Host, ..Default::default() };
-        write_connect_file(tmp.path(), &ap, "Lethal Company").unwrap();
+        write_connect_file(tmp.path(), &ap, &ap, "Lethal Company").unwrap();
+        assert!(!fs::read_to_string(connect_file(tmp.path())).unwrap().contains("serverHost"), "no proxy, no second address");
         let text = fs::read_to_string(connect_file(tmp.path())).unwrap();
         assert!(!text.contains("password"));
         let f: ConnectFile = serde_json::from_str(&text).unwrap();
