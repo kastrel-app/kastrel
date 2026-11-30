@@ -134,9 +134,12 @@ pub fn build_r2z_with(profile: &Path, profile_name: &str, dest: &Path, share: Op
     if mods.is_empty() {
         return Err(Error::new("Profile is empty", "The profile must contain at least one mod to export it as a file."));
     }
+    // our Archipelago Connect companions are not on Thunderstore; the receiver's Kastrel adds
+    // them itself when the profile is an Archipelago profile there
+    let ours = crate::archipelago::connect::Index::current().kastrel_package_names();
     let fmt = ExportFormat {
         profile_name: profile_name.to_string(),
-        mods: mods.iter().map(|m| ExportMod { name: m.name.clone(), version: m.version, enabled: m.enabled }).collect(),
+        mods: mods.iter().filter(|m| !ours.contains(&m.name)).map(|m| ExportMod { name: m.name.clone(), version: m.version, enabled: m.enabled }).collect(),
     };
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)?;
@@ -356,6 +359,29 @@ mod tests {
     fn codes() {
         assert!(is_valid_code("018f1b9c-1234-4abc-9def-0123456789ab"));
         assert!(!is_valid_code("nope"));
+    }
+
+    #[test]
+    fn our_connect_companions_stay_out_of_exports() {
+        use crate::archipelago::connect::{Companion, Entry, Index, Package};
+        let mut index = Index { format: 1, ..Default::default() };
+        let pkg = Package { name: "Kastrel-Test_Autoconnect".into(), version: "1.0.0".into(), ..Default::default() };
+        // a community no other test uses, as the index is shared by the whole process
+        index.games.insert("export-test-only".into(), Entry { companions: vec![Companion::Kastrel(pkg)], ..Default::default() });
+        Index::set_current(index);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        std::fs::create_dir_all(&profile).unwrap();
+        let m = |name: &str| InstalledMod { manifest_version: 2, name: name.into(), version: Version::new(1, 0, 0), enabled: true, ..Default::default() };
+        crate::manifest::write_mod_list(&profile, &[m("Author-Mod"), m("Kastrel-Test_Autoconnect")]).unwrap();
+        let out = tmp.path().join("p.r2z");
+        build_r2z(&profile, "P", &out).unwrap();
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        let mut text = String::new();
+        z.by_name("export.r2x").unwrap().read_to_string(&mut text).unwrap();
+        let back = ExportFormat::parse(&text).unwrap();
+        assert_eq!(back.mods.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["Author-Mod"]);
     }
 }
 

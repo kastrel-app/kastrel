@@ -8,6 +8,7 @@
 //! The data lives in `<profile>/_state/kastrel-local/`, which never goes into exports.
 pub mod art;
 pub mod client;
+pub mod connect;
 pub mod proxy;
 pub mod recipe;
 mod ws;
@@ -179,7 +180,10 @@ pub enum Delivery {
 /// The game on this computer connects to the multiworld (it does not when the player only
 /// joins a friend's lobby in a game where the host holds the connection).
 pub fn connects_here(game: &Game, ap: &ApProfile, recipes: &Recipes) -> bool {
-    let host_only = recipes.for_game(game).is_none_or(|r| r.host_only);
+    let host_only = match connect::Index::current().entry_for(game) {
+        Some(e) => e.host_only,
+        None => recipes.for_game(game).is_none_or(|r| r.host_only),
+    };
     ap.enabled && ap.is_complete() && !(ap.role == Role::Join && host_only)
 }
 
@@ -193,6 +197,10 @@ pub fn game_side(ap: &ApProfile) -> ApProfile {
 }
 
 pub fn delivery(game: &Game, ap: &ApProfile, recipes: &Recipes) -> Delivery {
+    if let Some(e) = connect::Index::current().entry_for(game) {
+        let joining = ap.role == Role::Join && e.host_only;
+        return if ap.auto_connect && !joining { Delivery::Automatic } else { Delivery::Manual };
+    }
     let Some(r) = recipes.for_game(game) else { return Delivery::Manual };
     if ap.role == Role::Join && r.host_only {
         return Delivery::Manual;
@@ -211,11 +219,32 @@ pub fn delivery(game: &Game, ap: &ApProfile, recipes: &Recipes) -> Delivery {
 pub struct Prepared {
     pub config_written: bool,
     pub bridge_active: bool,
+    /// The connect file for the game's mods is in place (Archipelago Connect).
+    pub connect_file: bool,
 }
 
 /// Bring the profile's files in line with its Archipelago settings. Called before every modded
 /// start and after the settings change; also removes everything again when Archipelago is off.
 pub fn prepare_launch(profile: &Path, game: &Game, ap: &ApProfile, recipes: &Recipes) -> Result<Prepared> {
+    prepare_launch_with(profile, game, ap, recipes, &connect::Index::current())
+}
+
+pub fn prepare_launch_with(profile: &Path, game: &Game, ap: &ApProfile, recipes: &Recipes, index: &connect::Index) -> Result<Prepared> {
+    // a game in the Archipelago Connect index: its mods read the connect file; no recipe, no bridge
+    if let Some(entry) = index.entry_for(game) {
+        let mut out = Prepared::default();
+        let here = ap.enabled && ap.is_complete() && !(ap.role == Role::Join && entry.host_only);
+        if here && ap.auto_connect {
+            connect::write_connect_file(profile, &game_side(ap), &entry.archipelago_game)?;
+            out.connect_file = true;
+        } else {
+            connect::remove_connect_file(profile)?;
+        }
+        fsutil::remove_file_if_exists(&local_dir(profile).join(BRIDGE_FILE))?;
+        fsutil::remove_dir_if_exists(&profile.join("BepInEx").join("plugins").join(BRIDGE_DIR))?;
+        return Ok(out);
+    }
+    connect::remove_connect_file(profile)?;
     let mut out = Prepared::default();
     let recipe = recipes.for_game(game);
     let bridge_file = local_dir(profile).join(BRIDGE_FILE);
@@ -541,5 +570,44 @@ mod tests {
         let got = adopt_shared(&other).unwrap();
         assert_eq!((got.host.as_str(), got.password.as_str(), got.role), ("secret.host", "", Role::Host));
         assert!(!fs::read_to_string(other.join("BepInEx/config/Automagic.ArchipelagoREPO.cfg")).unwrap().contains("SecretPassword"));
+    }
+
+    #[test]
+    fn connect_index_replaces_recipe_and_bridge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path();
+        let mut lc = game("LethalCompany");
+        lc.identifier = "lethal-company".into();
+        let mut index = connect::Index { format: 1, ..Default::default() };
+        index.games.insert(
+            "lethal-company".into(),
+            connect::Entry { archipelago_game: "Lethal Company".into(), mod_name: "APLC-APLC".into(), host_only: true, ..Default::default() },
+        );
+        // left over from the bridge
+        let plugin = profile.join("BepInEx/plugins").join(BRIDGE_DIR);
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join(BRIDGE_DLL), b"old").unwrap();
+
+        let host = ApProfile { proxy_port: 40000, ..ap() };
+        let out = prepare_launch_with(profile, &lc, &host, &Recipes::bundled(), &index).unwrap();
+        assert!(out.connect_file && !out.bridge_active);
+        assert!(!plugin.exists());
+        let f: connect::ConnectFile = serde_json::from_str(&fs::read_to_string(connect::connect_file(profile)).unwrap()).unwrap();
+        assert_eq!((f.host.as_str(), f.port, f.slot.as_str(), f.password.as_str()), ("127.0.0.1", 40000, "Player One", ""));
+
+        // joining a host-only game, or Archipelago off: no file
+        let join = ApProfile { role: Role::Join, ..host.clone() };
+        assert!(!prepare_launch_with(profile, &lc, &join, &Recipes::bundled(), &index).unwrap().connect_file);
+        assert!(!connect::connect_file(profile).exists());
+        prepare_launch_with(profile, &lc, &host, &Recipes::bundled(), &index).unwrap();
+        let off = ApProfile { enabled: false, ..host.clone() };
+        prepare_launch_with(profile, &lc, &off, &Recipes::bundled(), &index).unwrap();
+        assert!(!connect::connect_file(profile).exists());
+
+        // without an index entry the recipe is used and no connect file is left behind
+        prepare_launch_with(profile, &lc, &host, &Recipes::bundled(), &index).unwrap();
+        let out = prepare_launch_with(profile, &lc, &host, &Recipes::bundled(), &connect::Index::default()).unwrap();
+        assert!(out.bridge_active && !out.connect_file);
+        assert!(!connect::connect_file(profile).exists());
     }
 }

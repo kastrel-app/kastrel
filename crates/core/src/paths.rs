@@ -98,6 +98,10 @@ impl Paths {
     pub fn archipelago_recipes(&self) -> PathBuf {
         self.app_dir.join("archipelago").join("recipes.json")
     }
+    /// Archipelago Connect: the signed index and the packages from it.
+    pub fn archipelago_connect(&self) -> PathBuf {
+        self.app_dir.join("archipelago").join("connect")
+    }
     /// Cached Archipelago data packages (id to name tables), one file per checksum.
     pub fn archipelago_packages(&self) -> PathBuf {
         self.app_dir.join("archipelago").join("datapackage")

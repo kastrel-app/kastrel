@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const BUNDLED: &str = include_str!("recipes.json");
-pub const UPDATE_URL: &str = "https://raw.githubusercontent.com/Leftwitch/kastrel/main/crates/core/src/archipelago/recipes.json";
+pub const UPDATE_URL: &str = "https://raw.githubusercontent.com/kastrel-app/kastrel/main/crates/core/src/archipelago/recipes.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

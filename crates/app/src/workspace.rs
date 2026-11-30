@@ -162,6 +162,8 @@ pub struct Workspace {
     pub ap_share: crate::archipelago::ShareOptions,
     /// Address typed in the Archipelago dialog that is checked once typing pauses.
     pub ap_autocheck: Option<(Instant, String, String, String)>,
+    /// Companion mods of Archipelago Connect being installed right now, so they are not queued twice.
+    pub ap_installing: std::collections::HashSet<String>,
     pub companion: Option<AnyWindowHandle>,
     /// Local proxy the game of the current Archipelago profile connects through.
     pub proxy: Option<kastrel_core::archipelago::proxy::Proxy>,
@@ -284,6 +286,7 @@ impl Workspace {
             ap_check: Default::default(),
             ap_share: Default::default(),
             ap_autocheck: None,
+            ap_installing: Default::default(),
             companion: None,
             proxy: None,
             overlay_key: None,
@@ -341,6 +344,20 @@ impl Workspace {
                 kastrel_core::archipelago::Recipes::set_current(r);
                 let _ = tx.send(Msg::ApRecipes);
             }
+        });
+        // Archipelago Connect: the last verified index now, the current one in the background
+        let connect_dir = self.paths.archipelago_connect();
+        if let Some(i) = kastrel_core::archipelago::connect::Index::load(&connect_dir) {
+            kastrel_core::archipelago::connect::Index::set_current(i);
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || match kastrel_core::archipelago::connect::Index::update(&connect_dir) {
+            Ok(Some(i)) => {
+                kastrel_core::archipelago::connect::Index::set_current(i);
+                let _ = tx.send(Msg::ApRecipes);
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("Archipelago Connect index: {} {}", e.title, e.message),
         });
         let tx = self.tx.clone();
         let cache = self.paths.ecosystem_cache();
@@ -482,6 +499,7 @@ impl Workspace {
             }
             Msg::Mods { game, profile, mods, undo } => {
                 self.storage_dirty = true;
+                self.ap_installing.retain(|n| !mods.iter().any(|m| &m.name == n));
                 self.apply_mods(&game, &profile, mods);
                 if let Some(u) = undo {
                     self.undo.push(u);
@@ -489,6 +507,7 @@ impl Workspace {
                 }
             }
             Msg::Error(e) => {
+                self.ap_installing.clear();
                 self.reload_mods();
                 self.pending_errors.push(e);
             }
@@ -547,7 +566,15 @@ impl Workspace {
                 }
             }
             Msg::ApChecked(result) => self.on_ap_checked(result),
-            Msg::ApRecipes => self.needs_refresh = true,
+            Msg::ApRecipes => {
+                self.needs_refresh = true;
+                // a newer index may bring a new companion version
+                self.ensure_ap_companions(cx);
+                let (dir, game) = (self.profile_dir(), self.game.clone());
+                if let Some(g) = game {
+                    let _ = kastrel_core::archipelago::prepare_launch(&dir, &g, &self.ap, &kastrel_core::archipelago::Recipes::current());
+                }
+            }
             Msg::UpdateChecked { manual, result } => self.on_update_checked(manual, result),
             Msg::UpdateProgress { done, total } => self.on_update_progress(done, total),
             Msg::UpdateInstalled(result) => self.on_update_installed(result),
@@ -1247,6 +1274,10 @@ impl Workspace {
         let extra = self.game_settings.launch_parameters.clone();
         let tx = self.tx.clone();
         let g2 = game.clone();
+        // companions of the Archipelago setup (queued on the same worker, so in place before the start)
+        if mode == Mode::Modded {
+            self.ensure_ap_companions(cx);
+        }
         // the game connects through Kastrel: have the proxy listening before it starts
         self.ensure_proxy();
         let ap = self.ap.clone();

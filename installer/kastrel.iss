@@ -17,7 +17,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef RepoUrl
-  #define RepoUrl "https://github.com/Leftwitch/kastrel"
+  #define RepoUrl "https://github.com/kastrel-app/kastrel"
 #endif
 
 [Setup]

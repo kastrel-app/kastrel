@@ -17,7 +17,7 @@ use gpui_kit::*;
 use crate::companion::Companion;
 use kastrel_core::archipelago::client::{self, Target};
 use kastrel_core::archipelago::proxy::{self, Proxy};
-use kastrel_core::archipelago::{self as ap, ApProfile, CompanionForm, Delivery, Recipes, Role};
+use kastrel_core::archipelago::{self as ap, connect, ApProfile, CompanionForm, Delivery, Recipes, Role};
 use kastrel_core::Error;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -137,11 +137,55 @@ impl Workspace {
         Recipes::current().for_game(g).cloned()
     }
 
-    /// The game's Archipelago mod, if a recipe names one that Thunderstore has and the profile lacks.
+    /// The game's entry in the Archipelago Connect index.
+    pub fn ap_entry(&self) -> Option<connect::Entry> {
+        let g = self.game.as_ref()?;
+        connect::Index::current().entry_for(g).cloned()
+    }
+
+    /// Thunderstore name of the game's Archipelago mod: from the Connect index, else the recipe.
+    pub fn ap_mod_name(&self) -> Option<String> {
+        self.ap_entry().map(|e| e.mod_name).or_else(|| self.ap_recipe().map(|r| r.package)).filter(|n| !n.is_empty())
+    }
+
+    /// The game's Archipelago mod, if Thunderstore has it and the profile lacks it.
     pub fn ap_mod_missing(&self) -> Option<String> {
-        let r = self.ap_recipe()?;
-        let listed = self.packages().is_some_and(|l| l.get(&r.package).is_some());
-        (listed && !self.mods.iter().any(|m| m.name == r.package)).then_some(r.package)
+        let name = self.ap_mod_name()?;
+        let listed = self.packages().is_some_and(|l| l.get(&name).is_some());
+        (listed && !self.mods.iter().any(|m| m.name == name)).then_some(name)
+    }
+
+    /// Install what the game's Connect entry pairs with its Archipelago mod and the profile lacks
+    /// or has in another version: Thunderstore packages the usual way, ours from the Connect release.
+    pub fn ensure_ap_companions(&mut self, cx: &mut Context<Self>) {
+        if !self.ap.enabled {
+            return;
+        }
+        let Some(entry) = self.ap_entry() else { return };
+        for c in entry.companions {
+            match c {
+                connect::Companion::Thunderstore { package } => {
+                    let busy = self.jobs.iter().any(|j| j.active() && j.profile == self.profile && j.combos.iter().any(|c| c.package.full_name == package));
+                    let listed = self.packages().is_some_and(|l| l.get(&package).is_some());
+                    if listed && !busy && !self.mods.iter().any(|m| m.name == package) {
+                        self.install_package(&package, None, cx);
+                    }
+                }
+                connect::Companion::Kastrel(pkg) => {
+                    let current = self.mods.iter().any(|m| m.name == pkg.name && m.version.to_string() == pkg.version);
+                    if current || self.ap_installing.contains(&pkg.name) {
+                        continue;
+                    }
+                    self.ap_installing.insert(pkg.name.clone());
+                    let dir = self.paths.archipelago_connect();
+                    self.op(None, move |ctx| {
+                        let zip = connect::fetch(&pkg, &dir)?;
+                        let info = kastrel_core::local_import::inspect(&zip);
+                        kastrel_core::local_import::import(ctx, &zip, &info)
+                    });
+                }
+            }
+        }
     }
 
     /// Mods that belong to the Archipelago setup of the current profile: the game's Archipelago
@@ -152,18 +196,23 @@ impl Workspace {
         if !self.ap.enabled {
             return out;
         }
-        let (Some(r), Some(game)) = (self.ap_recipe(), self.game.as_ref()) else { return out };
-        if let Some(m) = self.mods.iter().find(|m| m.name == r.package) {
-            out.insert(m.name.clone());
-            out.extend(kastrel_core::deps::dependencies(m, &self.mods).into_iter().filter(|d| !self.eco.is_modloader(game, &d.name)).map(|d| d.name.clone()));
+        let (Some(name), Some(game)) = (self.ap_mod_name(), self.game.as_ref()) else { return out };
+        let mut roots = vec![name];
+        roots.extend(self.ap_entry().map(|e| e.companion_names()).unwrap_or_default());
+        for root in roots {
+            if let Some(m) = self.mods.iter().find(|m| m.name == root) {
+                out.insert(m.name.clone());
+                out.extend(kastrel_core::deps::dependencies(m, &self.mods).into_iter().filter(|d| !self.eco.is_modloader(game, &d.name)).map(|d| d.name.clone()));
+            }
         }
         out
     }
 
-    /// The bridge plugin is in use for the current profile (Kastrel puts it there itself).
+    /// The bridge plugin is in use for the current profile (Kastrel puts it there itself). Games
+    /// in the Connect index have real companion mods instead, shown like any other mod.
     pub fn ap_bridge_active(&self) -> bool {
         let Some(game) = self.game.as_ref() else { return false };
-        self.ap.enabled && self.ap.is_complete() && ap::delivery(game, &self.ap, &Recipes::current()) == Delivery::Automatic
+        self.ap_entry().is_none() && self.ap.enabled && self.ap.is_complete() && ap::delivery(game, &self.ap, &Recipes::current()) == Delivery::Automatic
     }
 
     /// What the share dialog's choices mean for the export of the current profile.
@@ -184,11 +233,25 @@ impl Workspace {
                 }
             }
         }
+        // our companions only make sense in an Archipelago profile; they go with it
+        if !new.enabled && self.ap.enabled {
+            let ours: Vec<String> = self
+                .ap_entry()
+                .map(|e| e.companions.into_iter().filter_map(|c| if let connect::Companion::Kastrel(p) = c { Some(p.name) } else { None }).collect())
+                .unwrap_or_default();
+            let installed: Vec<String> = ours.into_iter().filter(|n| self.mods.iter().any(|m| &m.name == n)).collect();
+            if !installed.is_empty() {
+                let names = installed.clone();
+                self.mods.retain(|m| !installed.contains(&m.name));
+                self.op(None, move |ctx| kastrel_core::install::uninstall_names(ctx, &names));
+            }
+        }
         let dir = self.profile_dir();
         if let Err(e) = ap::save(&dir, &new) {
             self.error(e);
         }
         self.ap = new;
+        self.ensure_ap_companions(cx);
         self.ensure_proxy();
         self.register_overlay_key();
         if let Some(g) = self.game.clone() {

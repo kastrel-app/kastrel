@@ -126,19 +126,7 @@ impl Proxy {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let ctx = ctx.clone();
-                            let _ = std::thread::Builder::new().name("kastrel-ap-relay".into()).spawn(move || {
-                                ctx.games.fetch_add(1, Ordering::Relaxed);
-                                relay(stream, &ctx);
-                                // a later connection may already have taken over the display
-                                if ctx.games.fetch_sub(1, Ordering::Relaxed) == 1 {
-                                    ctx.shared.update(|s| {
-                                        s.through_game = false;
-                                        if !matches!(s.status, Status::Failed(_)) {
-                                            s.status = Status::Waiting;
-                                        }
-                                    });
-                                }
-                            });
+                            let _ = std::thread::Builder::new().name("kastrel-ap-relay".into()).spawn(move || relay(stream, &ctx));
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(80)),
                     }
@@ -180,6 +168,30 @@ fn is_timeout(e: &tungstenite::Error) -> bool {
     matches!(e, tungstenite::Error::Io(io) if matches!(io.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
 }
 
+/// Counts a game connection for as long as it lives.
+struct GameCount<'a>(&'a Ctx);
+
+impl<'a> GameCount<'a> {
+    fn new(ctx: &'a Ctx) -> Self {
+        ctx.games.fetch_add(1, Ordering::Relaxed);
+        Self(ctx)
+    }
+}
+
+impl Drop for GameCount<'_> {
+    fn drop(&mut self) {
+        // a later connection may already have taken over the display
+        if self.0.games.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.0.shared.update(|s| {
+                s.through_game = false;
+                if !matches!(s.status, Status::Failed(_)) {
+                    s.status = Status::Waiting;
+                }
+            });
+        }
+    }
+}
+
 /// One connection of the game, until either side ends it.
 fn relay(tcp: TcpStream, ctx: &Ctx) {
     // sockets accepted from a non-blocking listener can inherit that mode
@@ -188,8 +200,10 @@ fn relay(tcp: TcpStream, ctx: &Ctx) {
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
     let cfg = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
-    // a client that tries TLS first fails here and comes back in plain text
+    // a client that tries TLS first fails here and comes back in plain text; a bare probe of
+    // whether Kastrel is running (the connect library does one) ends here as well, unnoticed
     let Ok(mut game) = tungstenite::accept_with_config(tcp, Some(cfg)) else { return };
+    let _counted = GameCount::new(ctx);
     // on the socket itself: on Windows a timeout belongs to the handle it was set on
     let _ = game.get_ref().set_read_timeout(Some(POLL));
 
@@ -435,6 +449,30 @@ mod tests {
         // and a second start works on the same proxy
         let mut again = game_client(proxy.port);
         assert_eq!(next(&mut again)[0]["cmd"], "RoomInfo");
+    }
+
+    /// The connect library checks that Kastrel runs by opening and closing a TCP connection.
+    #[test]
+    fn a_bare_probe_goes_unnoticed() {
+        let (server_port, logins) = fake_server(item_send());
+        let tmp = tempfile::tempdir().unwrap();
+        let target = Target { host: "127.0.0.1".into(), port: server_port, slot: "Justin".into(), password: "pw".into() };
+        let proxy = Proxy::start(target, 0, tmp.path().to_path_buf()).unwrap();
+        let feed = proxy.feed();
+        // a companion window keeps a viewer login; the probe must not disturb it
+        let _watch = proxy.watch();
+        wait_until(&feed, "viewer data", |st| st.status == Status::Connected);
+        let viewer_logins = logins.lock().unwrap().len();
+        for _ in 0..3 {
+            drop(TcpStream::connect(("127.0.0.1", proxy.port)).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!proxy.game_connected());
+        assert_eq!(feed.state().status, Status::Connected);
+        assert_eq!(logins.lock().unwrap().len(), viewer_logins, "no login of its own");
+        // and the real game after it connects as usual
+        let mut game = game_client(proxy.port);
+        assert_eq!(next(&mut game)[0]["cmd"], "RoomInfo");
     }
 
     #[test]
