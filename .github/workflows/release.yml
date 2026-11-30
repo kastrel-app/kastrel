@@ -1,7 +1,8 @@
 # Builds Kastrel for Windows, Linux and macOS.
 #
-# - Pushing a tag `vX.Y.Z` (matching the version in Cargo.toml) builds all platforms and publishes
-#   a GitHub release with the archives, the Windows installer and SHA256SUMS.txt.
+# - Every push to main raises the version and calls this workflow with the new tag (main.yml).
+#   Pushing a tag `vX.Y.Z` (matching the version in Cargo.toml) by hand does the same. Both build
+#   all platforms and publish a GitHub release with the archives, the Windows installer and SHA256SUMS.txt.
 #   The in-app updater reads exactly these file names, so keep them in sync with `kastrel_core::update::asset_name`.
 # - "Run workflow" in the Actions tab builds as artifacts without publishing a release, either all
 #   platforms or only Windows (much cheaper: macOS runners cost the most minutes).
@@ -10,6 +11,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag to build and publish, e.g. v1.2.3
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       platforms:
@@ -23,6 +30,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # the release being built: the tag that was pushed, or the one main.yml created
+  TAG: ${{ inputs.tag || github.ref_name }}
   # repository the built app updates itself from
   KASTREL_UPDATE_REPO: ${{ github.repository }}
 
@@ -37,14 +46,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Check that the tag matches Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Cargo.toml has version $version but the tag is $GITHUB_REF_NAME"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Cargo.toml has version $version but the tag is $TAG"
             exit 1
           fi
 
@@ -157,7 +168,7 @@ jobs:
   release:
     name: Publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

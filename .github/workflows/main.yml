@@ -1,0 +1,70 @@
+# Every push to main becomes a release that players get through the in-app updater.
+#
+# The version in Cargo.toml goes up by one patch step. A commit message in the push that contains
+# [minor] or [major] raises that part instead; [skip release] makes no release at all.
+# The new version is committed back as "Version X.Y.Z", tagged vX.Y.Z and built by release.yml.
+name: Main
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: main-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Raise the version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      # the newest main, which already has the version commits of earlier runs
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Raise the version and tag it
+        id: bump
+        run: |
+          set -euo pipefail
+          messages=$(jq -r '.commits[].message' "$GITHUB_EVENT_PATH")
+          if grep -qF '[skip release]' <<< "$messages"; then
+            echo "skipped by [skip release]"
+            exit 0
+          fi
+          current=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          IFS=. read -r major minor patch <<< "$current"
+          if grep -qF '[major]' <<< "$messages"; then
+            next="$((major + 1)).0.0"
+          elif grep -qF '[minor]' <<< "$messages"; then
+            next="$major.$((minor + 1)).0"
+          else
+            next="$major.$minor.$((patch + 1))"
+          fi
+          echo "$current -> $next"
+          # the workspace version, and the two workspace crates in the lock file
+          sed -i "0,/^version = \"$current\"/s//version = \"$next\"/" Cargo.toml
+          for crate in kastrel kastrel-core; do
+            perl -0pi -e "s/(\[\[package\]\]\nname = \"$crate\"\nversion = )\"$current\"/\$1\"$next\"/" Cargo.lock
+          done
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Version $next [skip release]"
+          git tag "v$next"
+          git push --atomic origin HEAD:main "v$next"
+          echo "tag=v$next" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: version
+    if: needs.version.outputs.tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit

@@ -29,9 +29,12 @@ iscc /DAppVersion=0.1.0 installer\kastrel.iss
 Release builds look for a new version once a day and ask before installing anything. An update is downloaded from the GitHub release, checked against `SHA256SUMS.txt` and takes effect after a restart. The installed and the portable Windows version update the same way: `Kastrel.exe` is replaced in place, and for the installed one the version shown in the Windows settings is updated too. Builds made locally do not update themselves.
 
 ## Releasing
-1. Set the new version in `Cargo.toml` (`[workspace.package] version`).
-2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The `Release` workflow builds all three platforms plus the Windows installer, writes `SHA256SUMS.txt` and publishes the release. Running the workflow by hand from the Actions tab only builds, without publishing; it can be limited to Windows.
+Every push to `main` is a release (`.github/workflows/main.yml`): the version in `Cargo.toml` goes up by one patch step, is committed back as "Version X.Y.Z" and tagged, and the `Release` workflow builds all three platforms plus the Windows installer, writes `SHA256SUMS.txt` and publishes the release. Players get it through the in-app updater.
+
+- `[minor]` or `[major]` in a commit message of the push raises that part of the version instead.
+- `[skip release]` in a commit message of the push makes no release.
+- Pull the version commit (`git pull`) before working on.
+- Running `Release` by hand from the Actions tab only builds, without publishing; it can be limited to Windows. A tag `vX.Y.Z` pushed by hand still publishes as before.
 
 The updater can only reach releases of a public repository.
 
