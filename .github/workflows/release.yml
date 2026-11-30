@@ -184,7 +184,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          # --verify-tag: never create a tag here (a run from a branch once made a tag "main")
+          gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Kastrel $GITHUB_REF_NAME" \
+            --title "Kastrel $TAG" \
+            --verify-tag \
             --generate-notes
