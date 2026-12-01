@@ -31,7 +31,12 @@ AppPublisher=Kastrel
 AppPublisherURL={#RepoUrl}
 AppSupportURL={#RepoUrl}/issues
 AppUpdatesURL={#RepoUrl}/releases
+; product name and version as in Kastrel.exe (code signing checks they match across builds)
 VersionInfoVersion={#AppVersion}
+VersionInfoProductName=Kastrel
+VersionInfoProductVersion={#AppVersion}
+VersionInfoDescription=Kastrel Setup
+VersionInfoCopyright=Kastrel contributors, GPL-3.0
 DefaultDirName={autopf}\Kastrel
 DefaultGroupName=Kastrel
 DisableProgramGroupPage=yes

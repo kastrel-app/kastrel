@@ -42,5 +42,7 @@ fn the_logo_is_drawn_in_the_accent() {
     assert_eq!(px[3], 0);
     let mid = ((16 * 32 + 2) * 4) as usize;
     assert_eq!(&px[mid..mid + 4], &[200, 100, 50, 255]);
-    assert_eq!(crate::tray::icon_rgba(16, (1, 2, 3)).len(), 16 * 16 * 4);
+    // the tray icon (Windows only so far) is the same logo
+    #[cfg(windows)]
+    assert_eq!(crate::tray::icon_rgba(16, (1, 2, 3)), crate::logo::logo_rgba(16, (1, 2, 3)));
 }

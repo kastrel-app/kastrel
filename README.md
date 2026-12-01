@@ -62,7 +62,7 @@ When you start Kastrel for the first time, it offers to bring over your r2modman
 ## ❓ Questions
 
 **Windows says "Windows protected your PC".**
-Kastrel is new and not signed with a paid certificate yet, so Windows does not know it. Click "More info" and then "Run anyway".
+Kastrel is new, so Windows does not know it yet. Click "More info" and then "Run anyway". Signed releases are on the way (see [Code signing policy](#-code-signing-policy)).
 
 **Where are my mods and profiles?**
 In `%APPDATA%\Kastrel`. You can move the mod folder to another drive in Settings.
@@ -79,3 +79,22 @@ Please [open an issue](../../issues) and describe what happened. A screenshot he
 ## 🛠️ For developers
 
 Kastrel is written in Rust. How to build it, run the tests and make a release is described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). A detailed comparison with r2modman is in [FEATURES.md](FEATURES.md).
+
+## 🔏 Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+Only Kastrel's own release builds are signed. They are built by GitHub Actions from this repository (`.github/workflows/release.yml`); nothing built on a personal machine is signed.
+
+Team roles:
+
+- Committers and reviewers: [Leftwitch](https://github.com/Leftwitch)
+- Approvers: [Leftwitch](https://github.com/Leftwitch)
+
+Changes from people outside the team are reviewed by a team member before they are merged. Every signing request is approved by an approver.
+
+Privacy: what Kastrel sends over the network, and to whom, is listed in [docs/PRIVACY.md](docs/PRIVACY.md).
+
+## 📄 License
+
+Kastrel is free software under the [GNU General Public License v3.0](LICENSE).

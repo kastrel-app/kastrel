@@ -42,10 +42,53 @@ fn ids(vcx: &mut VisualTestContext) -> String {
     super::crawl::controls(vcx).into_iter().map(|(k, _)| k).collect::<Vec<_>>().join("\n")
 }
 
+/// Where the control picked by `pick` stands once it stopped moving. Dialogs and menus slide
+/// and scale in and out by the wall clock, not the test clock, so on a busy machine a control
+/// can still be on its way when it is clicked; a click there would miss it.
+fn steady(vcx: &mut VisualTestContext, what: &str, pick: impl Fn(&[ElementSnapshot]) -> Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let start = std::time::Instant::now();
+    let mut last: Option<Bounds<Pixels>> = None;
+    loop {
+        let all: Vec<ElementSnapshot> = vcx.update(|window, _| snapshots(window));
+        let now = pick(&all);
+        match (now, last) {
+            (Some(b), Some(l)) if b == l => return b,
+            (None, _) if start.elapsed() > std::time::Duration::from_secs(10) => panic!("no control {what}; there are:\n{}", ids(vcx)),
+            (Some(b), _) if start.elapsed() > std::time::Duration::from_secs(30) => return b,
+            _ => {}
+        }
+        last = now;
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        vcx.executor().advance_clock(std::time::Duration::from_millis(16));
+        settle(vcx);
+    }
+}
+
+/// Waits until nothing in the window moves any more (see [`steady`]), at most 30 seconds.
+pub fn still(vcx: &mut VisualTestContext) {
+    let start = std::time::Instant::now();
+    let layout = |vcx: &mut VisualTestContext| -> Vec<Bounds<Pixels>> { vcx.update(|window, _| snapshots(window)).iter().filter(|s| s.visible()).map(|s| s.bounds()).collect() };
+    let mut last = layout(vcx);
+    while start.elapsed() < std::time::Duration::from_secs(30) {
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        vcx.executor().advance_clock(std::time::Duration::from_millis(16));
+        settle(vcx);
+        let now = layout(vcx);
+        if now == last {
+            return;
+        }
+        last = now;
+    }
+}
+
+fn steady_id(vcx: &mut VisualTestContext, id: &str) -> Bounds<Pixels> {
+    steady(vcx, id, |all| all.iter().find(|s| s.visible() && is(s, id) && s.bounds().size.width > gpui_kit::px(1.)).map(|s| s.bounds()))
+}
+
 /// Clicks the control `id` and lets what it started run (menus come up a frame later).
 pub fn click(vcx: &mut VisualTestContext, id: &str) {
-    let Some(s) = find(vcx, id).into_iter().next() else { panic!("no control {id}; there are:\n{}", ids(vcx)) };
-    vcx.simulate_click(s.bounds().center(), Modifiers::default());
+    let b = steady_id(vcx, id);
+    vcx.simulate_click(b.center(), Modifiers::default());
     settle(vcx);
     settle(vcx);
 }
@@ -57,8 +100,7 @@ pub fn bounds(vcx: &mut VisualTestContext, id: &str) -> Option<Bounds<Pixels>> {
 
 /// Right-clicks the control `id` (opens its context menu).
 pub fn right_click(vcx: &mut VisualTestContext, id: &str) {
-    let b = bounds(vcx, id).unwrap_or_else(|| panic!("no control {id}; there are:
-{}", ids(vcx)));
+    let b = steady_id(vcx, id);
     vcx.simulate_mouse_down(b.center(), MouseButton::Right, Modifiers::default());
     vcx.simulate_mouse_up(b.center(), MouseButton::Right, Modifiers::default());
     settle(vcx);
@@ -67,11 +109,10 @@ pub fn right_click(vcx: &mut VisualTestContext, id: &str) {
 
 /// Clicks the menu entry (or any control) labelled `label`.
 pub fn click_label(vcx: &mut VisualTestContext, label: &str) {
-    let all: Vec<ElementSnapshot> = vcx.update(|window, _| snapshots(window));
-    let Some(s) = all.into_iter().find(|s| s.visible() && s.label() == Some(label) && s.bounds().size.width > gpui_kit::px(1.)) else {
-        panic!("no control labelled {label}; there are:\n{}", ids(vcx))
-    };
-    vcx.simulate_click(s.bounds().center(), Modifiers::default());
+    let b = steady(vcx, &format!("labelled {label}"), |all| {
+        all.iter().find(|s| s.visible() && s.label() == Some(label) && s.bounds().size.width > gpui_kit::px(1.)).map(|s| s.bounds())
+    });
+    vcx.simulate_click(b.center(), Modifiers::default());
     settle(vcx);
     settle(vcx);
 }

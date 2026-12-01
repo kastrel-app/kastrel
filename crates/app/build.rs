@@ -58,6 +58,7 @@ fn main() {
         res.set_icon(out.to_str().unwrap());
         res.set("ProductName", "Kastrel");
         res.set("FileDescription", "Kastrel, a mod manager for Thunderstore games");
+        res.set("LegalCopyright", "Kastrel contributors, GPL-3.0");
         if let Err(e) = res.compile() {
             println!("cargo:warning=failed to embed icon: {e}");
         }

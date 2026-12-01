@@ -51,10 +51,13 @@ fn close(mut vcx: VisualTestContext) {
 }
 
 fn click(vcx: &mut VisualTestContext, at: Point<Pixels>) {
+    // what was clicked before may still be sliding in or out (by the wall clock)
+    super::probe::still(vcx);
     vcx.simulate_click(at, Modifiers::default());
     // menus and popovers come up a frame later
     settle(vcx);
     settle(vcx);
+    super::probe::still(vcx);
 }
 
 /// Clicks every control of the view `setup` makes, and down to `depth` levels every control
