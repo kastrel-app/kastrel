@@ -8,7 +8,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------- desktop
@@ -188,26 +187,22 @@ static FAKE: Desk = Desk {
 /// `later` follows a moment after it.
 pub struct Room {
     pub port: u16,
-    /// What clients said (chat lines and commands).
-    pub said: Arc<Mutex<Vec<String>>>,
 }
 
 pub fn room(with_login: Vec<Value>, later: Vec<Value>) -> Room {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let said = Arc::new(Mutex::new(vec![]));
-    let said2 = said.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
-            let (with_login, later, said) = (with_login.clone(), later.clone(), said2.clone());
-            std::thread::spawn(move || serve(stream, with_login, later, said));
+            let (with_login, later) = (with_login.clone(), later.clone());
+            std::thread::spawn(move || serve(stream, with_login, later));
         }
     });
-    Room { port, said }
+    Room { port }
 }
 
-fn serve(mut s: TcpStream, with_login: Vec<Value>, later: Vec<Value>, said: Arc<Mutex<Vec<String>>>) {
+fn serve(mut s: TcpStream, with_login: Vec<Value>, later: Vec<Value>) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
     // the HTTP upgrade; the client tries TLS first, which is no "GET" and is dropped
     let mut head = vec![];
@@ -266,7 +261,6 @@ fn serve(mut s: TcpStream, with_login: Vec<Value>, later: Vec<Value>, said: Arc<
                 }
                 "Say" => {
                     let text = p["text"].as_str().unwrap_or("").to_string();
-                    said.lock().unwrap().push(text.clone());
                     json!([{"cmd": "PrintJSON", "type": "Chat", "slot": 1, "team": 0, "message": text, "data": [{"text": format!("Justin: {text}")}]}])
                 }
                 _ => continue,

@@ -12,7 +12,6 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{Sizable, TitleBar, WindowExt};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use crate::companion::Companion;
 use kastrel_core::archipelago::client::{self, Target};

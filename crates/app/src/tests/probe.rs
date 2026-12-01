@@ -121,8 +121,3 @@ pub fn type_into(vcx: &mut VisualTestContext, input: &Entity<gpui_kit::component
     settle(vcx);
 }
 
-/// Types `text` into the focused input as keystrokes would (fires change events).
-pub fn type_text(vcx: &mut VisualTestContext, text: &str) {
-    vcx.simulate_input(text);
-    settle(vcx);
-}

@@ -6,7 +6,7 @@ use crate::tests::crawl::controls;
 use crate::tests::harness::*;
 use crate::workspace::Workspace;
 use gpui::{TestAppContext, VisualTestContext};
-use gpui_kit::{point, px, Entity, Modifiers, MouseButton, Pixels, Point};
+use gpui_kit::{Entity, Modifiers, MouseButton, Pixels, Point};
 
 fn open_browse(f: &Fixture, cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
     let (ws, mut vcx) = open(f, cx);

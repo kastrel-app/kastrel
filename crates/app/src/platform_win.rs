@@ -13,7 +13,7 @@ pub fn hwnd(window: &Window) -> Option<HWND> {
 
 /// Backdrop kinds for DWMWA_SYSTEMBACKDROP_TYPE.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backdrop { None = 1, Mica = 2, Acrylic = 3, MicaAlt = 4 }
+pub enum Backdrop { Mica = 2, Acrylic = 3 }
 
 pub fn apply_backdrop(window: &Window, backdrop: Backdrop, dark: bool) {
     use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};

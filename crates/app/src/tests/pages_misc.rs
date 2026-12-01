@@ -5,7 +5,7 @@ use crate::state::{Job, JobState, Page};
 use crate::tests::crawl::controls;
 use crate::tests::harness::*;
 use gpui::TestAppContext;
-use gpui_kit::{point, px, Modifiers};
+use gpui_kit::Modifiers;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 

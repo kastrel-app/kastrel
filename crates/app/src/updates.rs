@@ -128,12 +128,13 @@ impl Workspace {
                 let pct = if *total == 0 { 0 } else { done * 100 / total };
                 Some(div().text_color(p.accent).child(format!("{} {pct}%", tr("Downloading update"))).into_any_element())
             }
-            UpdateState::Ready(_) => Some(
+            UpdateState::Ready(r) => Some(
                 Button::new("update-restart")
                     .xsmall()
                     .primary()
                     .icon(IconName::RotateCw)
                     .label(tr("Restart to update"))
+                    .tooltip(format!("Kastrel {}", r.tag))
                     .on_click(cx.listener(|this, _, _, cx| this.restart_for_update(cx)))
                     .into_any_element(),
             ),

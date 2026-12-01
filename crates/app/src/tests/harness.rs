@@ -2,7 +2,7 @@
 //! from the real machine. The sandbox keeps every click from reaching outside.
 use crate::workspace::Workspace;
 use gpui::{TestAppContext, VisualTestContext};
-use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, Pixels, Point, WindowOptions};
+use gpui_kit::{AppContext as _, Entity, MouseButton, WindowOptions};
 use kastrel_core::detect::Installed;
 use kastrel_core::settings::{GameSettings, GlobalSettings};
 use std::path::{Path, PathBuf};
@@ -210,11 +210,6 @@ pub fn draw(cx: &mut VisualTestContext) {
         window.refresh();
         window.draw(cx).clear(cx);
     });
-}
-
-pub fn click_at(cx: &mut VisualTestContext, at: Point<Pixels>) {
-    cx.simulate_click(at, Modifiers::default());
-    settle(cx);
 }
 
 #[allow(dead_code)]

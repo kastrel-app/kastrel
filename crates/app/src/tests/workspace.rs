@@ -5,7 +5,7 @@ use crate::state::{JobState, Page, UndoAction};
 use crate::tests::crawl::controls;
 use crate::tests::harness::*;
 use gpui::{TestAppContext, VisualTestContext};
-use gpui_kit::{point, px, Entity, Modifiers, MouseButton, Pixels, Point};
+use gpui_kit::{Entity, Modifiers, MouseButton, Pixels, Point};
 use kastrel_core::launch::Mode;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

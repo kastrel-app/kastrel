@@ -65,7 +65,6 @@ pub fn bind_keys(cx: &mut App) {
 pub struct GameEntry {
     pub game: Arc<Game>,
     pub platform: String,
-    pub dir: Option<PathBuf>,
     pub detected: bool,
 }
 
@@ -550,7 +549,7 @@ impl Workspace {
                         self.apply_mods(&game, &profile, mods);
                         // watched on the downloads page: offer the way back to the profile
                         if self.current_page() == Page::Downloads {
-                            self.pending_profile_toasts.push((format!("Installed {title}"), game.clone(), profile.clone()));
+                            self.pending_profile_toast(format!("Installed {title}"), game.clone(), profile.clone());
                         } else {
                             self.pending_toasts.push(format!("Installed {title}"));
                         }
@@ -609,7 +608,7 @@ impl Workspace {
                             self.refresh_profiles();
                             self.select_profile(&profile, cx);
                         }
-                        self.pending_profile_toasts.push((format!("{} \"{profile}\"", tr("Profile imported:")), game.clone(), profile.clone()));
+                        self.pending_profile_toast(format!("{} \"{profile}\"", tr("Profile imported:")), game.clone(), profile.clone());
                     }
                     Err(e) => self.pending_errors.push(e),
                 }
@@ -741,7 +740,7 @@ impl Workspace {
             if self.settings.hidden_games.contains(&d.game.settings_identifier) {
                 continue;
             }
-            out.push(GameEntry { game: d.game, platform: d.platform, dir: Some(d.dir), detected: true });
+            out.push(GameEntry { game: d.game, platform: d.platform, detected: true });
         }
         for sid in self.settings.manual_games.clone() {
             if out.iter().any(|g| g.game.settings_identifier == sid) {
@@ -750,8 +749,7 @@ impl Workspace {
             if let Some(g) = self.eco.game(&sid) {
                 let gs = GameSettings::load(&self.paths, &sid);
                 let platform = gs.last_selected_platform.clone().unwrap_or_else(|| g.platforms()[0].clone());
-                let dir = gs.game_directory.as_ref().map(PathBuf::from).or_else(|| self.installed.locate(&g, &platform));
-                out.push(GameEntry { game: g, platform, dir, detected: false });
+                out.push(GameEntry { game: g, platform, detected: false });
             }
         }
         let favs = self.settings.favourite_games.clone();
@@ -1667,10 +1665,6 @@ impl Workspace {
             Ok(_) => {}
             Err(e) => log::warn!("could not save the time played: {e}"),
         }
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.running.is_some()
     }
 }
 
