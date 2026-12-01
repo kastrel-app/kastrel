@@ -73,17 +73,33 @@
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "the Explorer commands are Windows' own")]
     fn sizes_and_commands() {
         assert_eq!(human_size(5), "5 B");
         assert_eq!(human_size(2048), "2.0 KB");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
         assert_eq!(human_size(u64::MAX), "16777216.0 TB");
         let args = |c: &std::process::Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        let o = open_path_command(Path::new("C:/x"));
-        assert_eq!(args(&o), vec!["C:/x"]);
-        let r = reveal_command(Path::new("C:/x/f.txt")).unwrap();
-        assert!(args(&r)[0].ends_with("f.txt"));
+        let program = |c: &std::process::Command| c.get_program().to_string_lossy().into_owned();
+        let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        // a folder: opened by the system's own file manager
+        let o = open_path_command(Path::new("/x"));
+        assert_eq!((program(&o), args(&o)), (opener.to_string(), vec!["/x".to_string()]));
+        // a file: shown selected in it (Linux file managers have no common way: its folder)
+        let r = reveal_command(Path::new("/x/f.txt")).unwrap();
+        let want: Vec<String> = if cfg!(windows) {
+            vec![format!("/select,{}", Path::new("/x/f.txt").display())]
+        } else if cfg!(target_os = "macos") {
+            vec!["-R".into(), "/x/f.txt".into()]
+        } else {
+            vec!["/x".into()]
+        };
+        assert_eq!(args(&r), want);
+        assert_eq!(program(&r), opener);
+        // a link: handed to the system, which picks the program (browser, Steam, ...)
         let u = open_url_command("steam://validate/1");
-        assert!(args(&u).contains(&"steam://validate/1".to_string()));
+        if cfg!(windows) {
+            assert_eq!((program(&u), args(&u)), ("cmd".to_string(), vec!["/C".to_string(), "start".into(), "".into(), "steam://validate/1".into()]));
+        } else {
+            assert_eq!((program(&u), args(&u)), (opener.to_string(), vec!["steam://validate/1".to_string()]));
+        }
     }

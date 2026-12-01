@@ -30,11 +30,20 @@ fn doorstop_versions() {
     assert_eq!(doorstop_version(tmp.path()), 3);
 }
 
+/// Elsewhere than on Windows, BepInEx, BepisLoader and UMM games also get the profile's name
+/// (their start script reads it): checked here and taken off, the rest is the same everywhere.
+fn same_everywhere(loader: &str, mut a: Vec<String>) -> Vec<String> {
+    if !cfg!(windows) && matches!(loader, "bepinex" | "bepisloader" | "umm") {
+        assert_eq!(a.split_off(a.len() - 2), vec!["--r2profile", "P"], "{loader}");
+    }
+    a
+}
+
 #[test]
-#[cfg_attr(not(windows), ignore = "the launch arguments asserted are the Windows ones")]
 fn arguments_per_loader() {
     let tmp = tempfile::tempdir().unwrap();
     let p = fsutil::real_path(tmp.path());
+    let args = |loader: &str, p: &Path, mode: Mode| args(loader, p, mode).map(|a| same_everywhere(loader, a));
     let ps = |x: &Path| x.to_string_lossy().into_owned();
     let m = Mode::Modded;
     let v = Mode::Vanilla;
@@ -96,8 +105,14 @@ fn arguments_per_loader() {
 
     let mut adv = game("bepinex");
     adv.internal_folder_name = "AncientDungeonVR".into();
+    // (its own arguments only, on every system)
     assert_eq!(launch_args(&adv, &p, "P", m).unwrap(), vec!["--mods-path".to_string(), ps(&p.join("mods"))]);
     assert!(launch_args(&adv, &p, "P", v).unwrap().is_empty());
+    // a dedicated server is told so elsewhere than on Windows
+    let mut server = game("bepinex");
+    server.is_server = true;
+    let a = launch_args(&server, &p, "P", v).unwrap();
+    assert_eq!(a.last().map(String::as_str) == Some("--server"), !cfg!(windows), "{a:?}");
     assert_eq!(quote_args(&["a".into(), "b c".into()]), "\"a\" \"b c\"");
 }
 
@@ -240,7 +255,23 @@ fn plans_per_platform() {
 }
 
 #[test]
-#[cfg_attr(not(windows), ignore = "process names are matched as Windows .exe names")]
+fn game_processes_on_every_system() {
+    let names = vec!["lethal company.exe".to_string()];
+    let none: &[std::ffi::OsString] = &[];
+    // Windows: the process name is the program's
+    assert!(is_game_process(&names, OsStr::new("Lethal Company.exe"), None, none));
+    // Linux keeps 15 characters of the name; under Proton the program is the first argument
+    let cmd = ["Z:\\home\\me\\Steam\\steamapps\\common\\Lethal Company\\Lethal Company.exe".into()];
+    assert!(is_game_process(&names, OsStr::new("Lethal Company."), Some(Path::new("/usr/lib/wine/wine64-preloader")), &cmd));
+    // a native program: its file
+    assert!(is_game_process(&names, OsStr::new("Lethal Company."), Some(Path::new("/games/LC/Lethal Company.exe")), none));
+    // anything else is not the game
+    let other = ["/usr/bin/bash".into(), "Lethal Company.exe".into()];
+    assert!(!is_game_process(&names, OsStr::new("bash"), Some(Path::new("/usr/bin/bash")), &other));
+    assert!(!is_game_process(&names, OsStr::new("Lethal Company."), None, none));
+}
+
+#[test]
 fn game_dir_and_processes() {
     let g = game("bepinex");
     let inst = crate::detect::Installed::default();
@@ -251,8 +282,9 @@ fn game_dir_and_processes() {
     nobody.exe_names = vec!["kastrel-no-such-process-xyz.exe".into()];
     let mut sys = sysinfo::System::new();
     assert!(running_game_pids(&nobody, &mut sys).is_empty());
-    // this test process stands in for a running game
+    // this test process stands in for a running game (its name is longer than Linux keeps)
     let mut me = game("bepinex");
     me.exe_names = vec![std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_uppercase()];
+    assert!(me.exe_names[0].len() > 15, "{:?}", me.exe_names);
     assert!(running_game_pids(&me, &mut sys).contains(&std::process::id()));
 }

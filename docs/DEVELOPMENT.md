@@ -23,7 +23,7 @@ Coverage (needs `cargo install cargo-llvm-cov` and `rustup component add llvm-to
 cargo llvm-cov --workspace --no-fail-fast --summary-only --fail-under-lines 95 --ignore-filename-regex "([\\/]tests[\\/]|[\\/]examples[\\/])"
 ```
 
-The `Release` workflow runs exactly this on Windows and publishes nothing if a test fails or the lines covered drop below 95 %. Linux and macOS run the core tests; the app tests are only run on Windows so far.
+The `Tests` workflow (`.github/workflows/tests.yml`) runs exactly this on Windows, Linux and macOS for every pushed branch, and every release waits for it: nothing is published if a test fails or the lines covered drop below 95 % on any of the three.
 
 How the tests are built:
 

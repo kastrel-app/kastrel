@@ -145,10 +145,19 @@ pub fn open_path(p: &Path) {
 
 /// The command [`open_path`] runs.
 pub(crate) fn open_path_command(p: &Path) -> std::process::Command {
-    let mut c = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" });
+    let mut c = std::process::Command::new(OPENER);
     c.arg(p);
     c
 }
+
+/// The program that opens a file, folder or link the way a double click would.
+const OPENER: &str = if cfg!(windows) {
+    "explorer"
+} else if cfg!(target_os = "macos") {
+    "open"
+} else {
+    "xdg-open"
+};
 
 /// Reveal a file in the OS file manager (selected).
 pub fn reveal_path(p: &Path) {
@@ -160,7 +169,7 @@ pub fn reveal_path(p: &Path) {
     }
 }
 
-/// The command [`reveal_path`] runs (elsewhere than on Windows: opens the parent folder).
+/// The command [`reveal_path`] runs (on Linux, where file managers differ: opens the parent folder).
 pub(crate) fn reveal_command(p: &Path) -> Option<std::process::Command> {
     #[cfg(windows)]
     {
@@ -168,7 +177,13 @@ pub(crate) fn reveal_command(p: &Path) -> Option<std::process::Command> {
         c.arg(format!("/select,{}", p.display()));
         Some(c)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(p);
+        Some(c)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         p.parent().map(open_path_command)
     }
@@ -192,7 +207,7 @@ pub(crate) fn open_url_command(url: &str) -> std::process::Command {
     }
     #[cfg(not(windows))]
     {
-        let mut c = std::process::Command::new("xdg-open");
+        let mut c = std::process::Command::new(OPENER);
         c.arg(url);
         c
     }

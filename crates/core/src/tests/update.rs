@@ -93,10 +93,28 @@
         crate::tests::zip_bytes(&[("Kastrel/", b""), ("Kastrel/readme.txt", b"r"), (&format!("Kastrel/{}", exe_in_archive()), content)])
     }
 
+    /// The release archive this system downloads, as release.yml names it.
+    const ASSET_HERE: &str = if cfg!(windows) {
+        "kastrel-windows-x86_64.zip"
+    } else if cfg!(target_os = "macos") {
+        "kastrel-macos-universal.tar.gz"
+    } else {
+        "kastrel-linux-x86_64.tar.gz"
+    };
+
+    /// A release archive for this system holding `exe` where release.yml puts the executable.
+    fn archive_here(exe: &[u8]) -> Vec<u8> {
+        if ASSET_HERE.ends_with(".zip") {
+            exe_zip(exe)
+        } else {
+            tgz(&[("readme.txt", &b"r"[..]), (exe_in_archive(), exe)])
+        }
+    }
+
     #[test]
-    #[cfg_attr(not(windows), ignore = "the asset name asserted is the Windows one")]
     fn platform_names_and_restart_command() {
-        assert_eq!(asset_name(), Some("kastrel-windows-x86_64.zip"));
+        assert_eq!(asset_name(), Some(ASSET_HERE));
+        assert_eq!(exe_in_archive(), if cfg!(windows) { "Kastrel.exe" } else if cfg!(target_os = "macos") { "Kastrel.app/Contents/MacOS/Kastrel" } else { "Kastrel" });
         let _ = repo();
         let c = restart_command().unwrap();
         assert_eq!(c.get_args().collect::<Vec<_>>(), vec![AFTER_UPDATE_ARG]);
@@ -105,7 +123,10 @@
             let tmp = tempfile::tempdir().unwrap();
             assert!(installed_dir(&tmp.path().join("Kastrel.exe")).is_none(), "a portable copy");
         }
-        assert!(app_bundle(Path::new("/Applications/Kastrel.app/Contents/MacOS/Kastrel")).is_none() || cfg!(target_os = "macos"));
+        // macOS swaps the whole bundle, elsewhere the executable alone
+        let bundle = app_bundle(Path::new("/Applications/Kastrel.app/Contents/MacOS/Kastrel"));
+        assert_eq!(bundle, cfg!(target_os = "macos").then(|| std::path::PathBuf::from("/Applications/Kastrel.app")));
+        assert_eq!(app_bundle(Path::new("/opt/kastrel/Kastrel")), None);
     }
 
     #[test]
@@ -134,12 +155,11 @@
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "the release asset asserted is the Windows zip")]
     fn checks_github() {
         let srv = http_server(|r| match r.path.as_str() {
             "/repos/o/new/releases/latest" => {
                 assert_eq!(r.header("accept"), Some("application/vnd.github+json"));
-                Response::ok(release_json("v99.0.0", &["kastrel-windows-x86_64.zip", CHECKSUMS]))
+                Response::ok(release_json("v99.0.0", &[ASSET_HERE, CHECKSUMS]))
             }
             "/repos/o/broken/releases/latest" => Response::ok("{"),
             "/repos/o/down/releases/latest" => Response::status(500, "x"),
@@ -153,10 +173,9 @@
     }
 
     #[test]
-    #[cfg_attr(not(windows), ignore = "the release built here is the Windows zip")]
     fn installs_a_verified_release() {
-        let good = exe_zip(b"new exe");
-        let sums = format!("{}  kastrel-windows-x86_64.zip\n", sha256_hex(&good));
+        let good = archive_here(b"new exe");
+        let sums = format!("{}  {ASSET_HERE}\n", sha256_hex(&good));
         let g2 = good.clone();
         let srv = http_server(move |r| match r.path.as_str() {
             "/good.zip" => Response::ok(g2.clone()),
@@ -165,7 +184,7 @@
             _ => Response::status(404, ""),
         });
         let tmp = tempfile::tempdir().unwrap();
-        let exe = tmp.path().join("Kastrel.exe");
+        let exe = tmp.path().join(if cfg!(windows) { "Kastrel.exe" } else { "Kastrel" });
         std::fs::write(&exe, b"old exe").unwrap();
         let rel = |asset: &str, sums: Option<&str>| Release {
             version: Version::new(9, 0, 0),

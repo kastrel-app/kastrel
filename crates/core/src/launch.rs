@@ -2,6 +2,7 @@
 use crate::detect::{self, Installed};
 use crate::ecosystem::Game;
 use crate::{cfg, fsutil, Error, Result};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -403,13 +404,24 @@ pub fn resolve_game_dir(game: &Game, platform: &str, setting: Option<&str>, inst
 
 /// PIDs of running processes whose exe matches the game's exe names (case-insensitive).
 pub fn running_game_pids(game: &Game, sys: &mut sysinfo::System) -> Vec<u32> {
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All);
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new().with_exe(UpdateKind::OnlyIfNotSet).with_cmd(UpdateKind::OnlyIfNotSet));
     let names: Vec<String> = game.exe_names.iter().map(|e| e.to_lowercase()).collect();
     sys.processes()
         .iter()
-        .filter(|(_, p)| names.contains(&p.name().to_string_lossy().to_lowercase()))
+        .filter(|(_, p)| is_game_process(&names, p.name(), p.exe(), p.cmd()))
         .map(|(pid, _)| pid.as_u32())
         .collect()
+}
+
+/// Whether a process is one of `names` (lowercase). The process name alone is not enough
+/// elsewhere than on Windows: Linux keeps only its first 15 characters, and a game under
+/// Proton or Wine runs as the Windows program named first on its command line.
+fn is_game_process(names: &[String], name: &OsStr, exe: Option<&Path>, cmd: &[std::ffi::OsString]) -> bool {
+    let file_name = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).to_lowercase();
+    names.contains(&name.to_string_lossy().to_lowercase())
+        || exe.is_some_and(|e| names.contains(&file_name(&e.to_string_lossy())))
+        || cmd.first().is_some_and(|c| names.contains(&file_name(&c.to_string_lossy())))
 }
 
 #[cfg(test)]
