@@ -524,6 +524,15 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// A feed that only holds `state`, with no connection behind it (previews and
+    /// screenshots); what is said into it goes nowhere.
+    pub fn fixed(state: State) -> Self {
+        let shared = Shared::new(state.status.clone());
+        shared.update(|s| *s = state);
+        let (cmd, _) = std::sync::mpsc::channel();
+        Self { shared, cmd }
+    }
+
     /// Changes whenever the state changed; lets the UI skip redraws.
     pub fn revision(&self) -> u64 {
         self.shared.revision.load(Ordering::Relaxed)
@@ -941,197 +950,5 @@ fn session(target: &Target, cache_dir: &Path, shared: &Arc<Shared>, rx: &Receive
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use std::net::TcpListener;
-    use tungstenite::Message;
-
-    /// A tiny stand-in for an Archipelago server: one room, two players, password "pw".
-    /// `extra` is sent along with the login answer. Returns the port and what clients sent
-    /// in their `Connect` packets (name, password, game).
-    pub(crate) fn fake_server(extra: Vec<Value>) -> (u16, Arc<Mutex<Vec<(String, String, String)>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let logins = Arc::new(Mutex::new(vec![]));
-        let seen = logins.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let extra = extra.clone();
-                let seen = seen.clone();
-                std::thread::spawn(move || {
-                    // the client tries TLS first; that attempt fails the handshake and is dropped
-                    let Ok(mut ws) = tungstenite::accept(stream) else { return };
-                    let room = json!([{"cmd": "RoomInfo", "password": true, "games": ["Lethal Company", "R.E.P.O"], "seed_name": "seed1", "hint_cost": 10,
-                        "datapackage_checksums": {"Lethal Company": "abc123", "R.E.P.O": "def456"}}]);
-                    ws.send(Message::text(room.to_string())).unwrap();
-                    while let Ok(msg) = ws.read() {
-                        let Message::Text(t) = msg else { continue };
-                        let packets: Vec<Value> = serde_json::from_str(t.as_str()).unwrap();
-                        for p in packets {
-                            let reply = match cmd(&p) {
-                                "GetDataPackage" => json!([{"cmd": "DataPackage", "data": {"games": {
-                                    "Lethal Company": {"checksum": "abc123", "item_name_to_id": {"Shovel": 7}, "location_name_to_id": {"Log - Smells Here!": 70}},
-                                    "R.E.P.O": {"checksum": "def456", "item_name_to_id": {"Strength Upgrade": 9}, "location_name_to_id": {"Shop Item 1": 90}}}}}]),
-                                "Connect" => {
-                                    let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
-                                    seen.lock().unwrap().push((s("name"), s("password"), s("game")));
-                                    if p["password"] != "pw" {
-                                        json!([{"cmd": "ConnectionRefused", "errors": ["InvalidPassword"]}])
-                                    } else if p["name"] != "Justin" {
-                                        json!([{"cmd": "ConnectionRefused", "errors": ["InvalidSlot"]}])
-                                    } else {
-                                        let mut out = vec![json!({"cmd": "Connected", "team": 0, "slot": 1, "hint_points": 3,
-                                            "players": [{"team": 0, "slot": 1, "alias": "Justin", "name": "Justin", "class": "NetworkPlayer"}, {"team": 0, "slot": 2, "alias": "Mag", "name": "Mag", "class": "NetworkPlayer"}],
-                                            "slot_info": {"1": {"name": "Justin", "game": "Lethal Company", "type": 1}, "2": {"name": "Mag", "game": "R.E.P.O", "type": 1}},
-                                            "checked_locations": [70], "missing_locations": [71, 72, 73]})];
-                                        out.extend(extra.clone());
-                                        Value::Array(out)
-                                    }
-                                }
-                                "Get" => {
-                                    // like the real server: extra arguments of the request come back
-                                    let mut answer = json!({"cmd": "Retrieved", "keys": {
-                                        "_read_hints_0_1": [{"receiving_player": 1, "finding_player": 2, "location": 90, "item": 7, "found": false, "entrance": "", "item_flags": 1, "status": 30}],
-                                        "_read_client_status_0_2": 20}});
-                                    for (k, v) in p.as_object().unwrap() {
-                                        if k != "cmd" && k != "keys" {
-                                            answer[k] = v.clone();
-                                        }
-                                    }
-                                    json!([answer, {"cmd": "SetReply", "key": "_read_client_status_0_2", "value": 30}])
-                                }
-                                // what lies where in slot 1's world: 70 and 71 hold items for Mag, 72 and 73 own ones
-                                "LocationScouts" => {
-                                    let locations: Vec<Value> = p["locations"].as_array().unwrap().iter().map(|l| {
-                                        let id = l.as_i64().unwrap();
-                                        if id <= 71 { json!({"item": 9, "location": id, "player": 2, "flags": 1, "class": "NetworkItem"}) } else { json!({"item": 7, "location": id, "player": 1, "flags": 0, "class": "NetworkItem"}) }
-                                    }).collect();
-                                    json!([{"cmd": "LocationInfo", "locations": locations}])
-                                }
-                                "Say" => json!([{"cmd": "PrintJSON", "type": "Chat", "slot": 1, "team": 0, "message": p["text"], "data": [{"text": format!("Justin: {}", p["text"].as_str().unwrap())}]}]),
-                                _ => continue,
-                            };
-                            if ws.send(Message::text(reply.to_string())).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                });
-            }
-        });
-        (port, logins)
-    }
-
-    fn target(port: u16, slot: &str, password: &str) -> Target {
-        Target { host: "127.0.0.1".into(), port, slot: slot.into(), password: password.into() }
-    }
-
-    pub(crate) fn wait_until(f: &Feed, what: &str, check: impl Fn(&State) -> bool) -> State {
-        let until = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < until {
-            if f.with_state(&check) {
-                return f.state();
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        panic!("timed out waiting for {what}: {:?}", f.state());
-    }
-
-    pub(crate) fn item_send() -> Vec<Value> {
-        vec![
-            json!({"cmd": "ReceivedItems", "index": 0, "items": [{"item": 7, "location": 90, "player": 2, "flags": 1, "class": "NetworkItem"}]}),
-            json!({"cmd": "PrintJSON", "type": "ItemSend", "receiving": 1, "item": {"item": 7, "location": 90, "player": 2, "flags": 1},
-                "data": [{"text": "2", "type": "player_id"}, {"text": " sent "}, {"text": "7", "type": "item_id", "player": 1, "flags": 1}, {"text": " to "},
-                         {"text": "1", "type": "player_id"}, {"text": " ("}, {"text": "90", "type": "location_id", "player": 2}, {"text": ")"}]}),
-            json!({"cmd": "RoomUpdate", "checked_locations": [71]}),
-        ]
-    }
-
-    #[test]
-    fn probe_lists_players_only_after_login() {
-        let (port, _) = fake_server(vec![]);
-        let p = probe(&target(port, "", "")).unwrap();
-        assert!(p.password_required && !p.logged_in && p.players.is_empty());
-        assert_eq!(p.games, vec!["Lethal Company", "R.E.P.O"]);
-
-        let p = probe(&target(port, "Justin", "pw")).unwrap();
-        assert!(p.logged_in);
-        assert_eq!(p.players.iter().map(|x| (x.name.as_str(), x.game.as_str())).collect::<Vec<_>>(), vec![("Justin", "Lethal Company"), ("Mag", "R.E.P.O")]);
-
-        assert_eq!(probe(&target(port, "Justin", "nope")).unwrap_err().title, "Wrong password");
-        assert_eq!(probe(&target(port, "Nobody", "pw")).unwrap_err().title, "Unknown slot name");
-    }
-
-    #[test]
-    fn session_resolves_names_and_follows_updates() {
-        let (port, _) = fake_server(item_send());
-        let tmp = tempfile::tempdir().unwrap();
-        let s = Session::start(target(port, "Justin", "pw"), tmp.path().to_path_buf());
-        let f = s.feed();
-        let st = wait_until(&f, "hints", |st| st.status == Status::Connected && !st.hints.is_empty() && !st.log.is_empty() && st.checked == 2);
-        assert_eq!((st.slot, st.locations, st.hint_points, st.hint_cost), (1, 4, 3, 10));
-        assert_eq!(st.items, vec![ItemView { name: "Shovel".into(), flags: 1, from: "Mag".into(), location: "Shop Item 1".into() }]);
-        assert_eq!(st.log[0].text(), "Mag sent Shovel to Justin (Shop Item 1)");
-        assert!(st.log[0].mine && st.log[0].kind == "ItemSend");
-        assert_eq!(st.log[0].parts[4].kind, PartKind::Player { me: true });
-        let h = &st.hints[0];
-        assert_eq!((h.item.as_str(), h.location.as_str(), h.finding.as_str(), h.for_me, h.in_my_world, h.status), ("Shovel", "Shop Item 1", "Mag", true, false, 30));
-        wait_until(&f, "status", |st| st.players.iter().any(|p| p.name == "Mag" && p.status == 30));
-        assert!(st.players.iter().any(|p| p.me && p.game == "Lethal Company"));
-        // what the own world holds, and for whom
-        let st = wait_until(&f, "own world", |st| st.world.len() == 4);
-        assert_eq!(st.game, "Lethal Company");
-        assert_eq!(st.item_names, vec!["Shovel"]);
-        let for_mag: Vec<&WorldItem> = st.world.iter().filter(|w| !w.mine).collect();
-        assert_eq!(for_mag.iter().map(|w| (w.location_id, w.item.as_str(), w.receiver.as_str(), w.checked)).collect::<Vec<_>>(), vec![(71, "Strength Upgrade", "Mag", true), (70, "Strength Upgrade", "Mag", true)]);
-        assert!(st.world.iter().filter(|w| w.mine).all(|w| w.item == "Shovel" && !w.checked && w.receiver_game == "Lethal Company"));
-        // data packages were cached by checksum
-        assert!(tmp.path().join("abc123.json").is_file() && tmp.path().join("def456.json").is_file());
-
-        f.say("!hint Shovel");
-        wait_until(&f, "chat echo", |st| st.log.iter().any(|l| l.kind == "Chat" && l.text() == "Justin: !hint Shovel" && l.mine));
-    }
-
-    #[test]
-    fn refused_login_is_final() {
-        let (port, _) = fake_server(vec![]);
-        let tmp = tempfile::tempdir().unwrap();
-        let s = Session::start(target(port, "Justin", "wrong"), tmp.path().to_path_buf());
-        let st = wait_until(&s.feed(), "failure", |st| matches!(st.status, Status::Failed(_)));
-        assert!(matches!(st.status, Status::Failed(e) if e.title == "Wrong password"));
-    }
-
-    #[test]
-    fn unreachable_server_keeps_retrying() {
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let s = Session::start(target(port, "Justin", "pw"), tmp.path().to_path_buf());
-        wait_until(&s.feed(), "retry", |st| matches!(st.status, Status::Reconnecting(_)));
-    }
-
-    #[test]
-    fn received_items_follow_their_index() {
-        let shared = Shared::new(Status::Connecting);
-        let tmp = tempfile::tempdir().unwrap();
-        let mut t = Tracker::new(shared.clone(), tmp.path().to_path_buf());
-        let item = |id: i64| json!({"item": id, "location": 1, "player": 0, "flags": 0});
-        t.packet(&json!({"cmd": "ReceivedItems", "index": 0, "items": [item(1), item(2)]}));
-        t.packet(&json!({"cmd": "ReceivedItems", "index": 2, "items": [item(3)]}));
-        assert_eq!(shared.state.lock().unwrap().items.len(), 3);
-        // a full resend replaces the list instead of doubling it
-        t.packet(&json!({"cmd": "ReceivedItems", "index": 0, "items": [item(1), item(2), item(3)]}));
-        assert_eq!(shared.state.lock().unwrap().items.len(), 3);
-    }
-
-    #[test]
-    fn room_links() {
-        assert_eq!(parse_room_link("https://archipelago.gg/room/AbC_12-x"), Some(("https://archipelago.gg".into(), "AbC_12-x".into())));
-        assert_eq!(parse_room_link(" http://my.host:8080/room/xyz/ "), Some(("http://my.host:8080".into(), "xyz".into())));
-        assert_eq!(parse_room_link("archipelago.gg:38281"), None);
-        assert_eq!(parse_room_link("https://archipelago.gg/tracker/abc"), None);
-    }
-}
+#[path = "../tests/archipelago_client.rs"]
+pub(crate) mod tests;

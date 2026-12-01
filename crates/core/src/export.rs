@@ -194,6 +194,11 @@ pub fn build_r2z_with(profile: &Path, profile_name: &str, dest: &Path, share: Op
 
 /// Upload an r2z as profile code, returns the code.
 pub fn upload_code(r2z: &Path) -> Result<String> {
+    upload_code_to(r2z, CODE_CREATE_URL)
+}
+
+/// [`upload_code`] to the endpoint `url`.
+pub(crate) fn upload_code_to(r2z: &Path, url: &str) -> Result<String> {
     let size = std::fs::metadata(r2z)?.len();
     if size > MAX_CODE_SIZE {
         return Err(Error::new(
@@ -210,7 +215,7 @@ pub fn upload_code(r2z: &Path) -> Result<String> {
     let bytes = std::fs::read(r2z)?;
     let body = format!("#r2modman\n{}", base64::engine::general_purpose::STANDARD.encode(bytes));
     let resp = agent()
-        .post(CODE_CREATE_URL)
+        .post(url)
         .timeout(Duration::from_secs(60))
         .set("Content-Type", "application/octet-stream")
         .send_string(&body)
@@ -231,7 +236,12 @@ pub fn is_valid_code(code: &str) -> bool {
 
 /// Download a profile code into `dest_dir/import.r2z`.
 pub fn download_code(code: &str, dest_dir: &Path) -> Result<PathBuf> {
-    let url = add_cdn_param(&format!("{CODE_GET_URL}{}/", code.trim()));
+    download_code_from(code, dest_dir, CODE_GET_URL, crate::sandbox::retry_wait(Duration::from_secs(1)))
+}
+
+/// [`download_code`] from the endpoint `base` (the code is appended), `wait` between retries.
+pub(crate) fn download_code_from(code: &str, dest_dir: &Path, base: &str, wait: Duration) -> Result<PathBuf> {
+    let url = add_cdn_param(&format!("{base}{}/", code.trim()));
     let mut last = None;
     for _ in 0..5 {
         match agent().get(&url).timeout(Duration::from_secs(30)).call() {
@@ -259,7 +269,7 @@ pub fn download_code(code: &str, dest_dir: &Path) -> Result<PathBuf> {
             }
             Err(e) => {
                 last = Some(e);
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(wait);
             }
         }
     }
@@ -340,50 +350,8 @@ pub fn dependency_strings(mods: &[InstalledMod]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn r2x_roundtrip() {
-        let f = ExportFormat {
-            profile_name: "My Profile".into(),
-            mods: vec![ExportMod { name: "a-b".into(), version: Version::new(1, 2, 3), enabled: false }],
-        };
-        let y = f.to_yaml();
-        let back = ExportFormat::parse(&y).unwrap();
-        assert_eq!(back.profile_name, "My Profile");
-        assert_eq!(back.mods, f.mods);
-        let missing_enabled = "profileName: x\nmods:\n  - name: a-b\n    version:\n      major: 1\n      minor: 0\n      patch: 0\n";
-        assert!(ExportFormat::parse(missing_enabled).unwrap().mods[0].enabled);
-    }
-    #[test]
-    fn codes() {
-        assert!(is_valid_code("018f1b9c-1234-4abc-9def-0123456789ab"));
-        assert!(!is_valid_code("nope"));
-    }
-
-    #[test]
-    fn our_connect_companions_stay_out_of_exports() {
-        use crate::archipelago::connect::{Companion, Entry, Index, Package};
-        let mut index = Index { format: 1, ..Default::default() };
-        let pkg = Package { name: "Kastrel-Test_Autoconnect".into(), version: "1.0.0".into(), ..Default::default() };
-        // a community no other test uses, as the index is shared by the whole process
-        index.games.insert("export-test-only".into(), Entry { companions: vec![Companion::Kastrel(pkg)], ..Default::default() });
-        Index::set_current(index);
-
-        let tmp = tempfile::tempdir().unwrap();
-        let profile = tmp.path().join("p");
-        std::fs::create_dir_all(&profile).unwrap();
-        let m = |name: &str| InstalledMod { manifest_version: 2, name: name.into(), version: Version::new(1, 0, 0), enabled: true, ..Default::default() };
-        crate::manifest::write_mod_list(&profile, &[m("Author-Mod"), m("Kastrel-Test_Autoconnect")]).unwrap();
-        let out = tmp.path().join("p.r2z");
-        build_r2z(&profile, "P", &out).unwrap();
-        let mut z = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
-        let mut text = String::new();
-        z.by_name("export.r2x").unwrap().read_to_string(&mut text).unwrap();
-        let back = ExportFormat::parse(&text).unwrap();
-        assert_eq!(back.mods.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["Author-Mod"]);
-    }
-}
+#[path = "tests/export.rs"]
+mod tests;
 
 /// Kastrel extras inside an `.r2z` (None for plain r2modman/Thunderstore profiles).
 /// Files exported by versions named "JustModMan" keep them under the legacy folder.
@@ -416,57 +384,5 @@ fn meta_dir_in<R: std::io::Read + std::io::Seek>(z: &mut zip::ZipArchive<R>) -> 
 }
 
 #[cfg(test)]
-mod meta_tests {
-    use super::*;
-    #[test]
-    fn extras_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("prof");
-        std::fs::create_dir_all(&p).unwrap();
-        std::fs::write(p.join("mods.yml"), "- manifestVersion: 1\n  name: a-b\n  versionNumber:\n    major: 1\n    minor: 0\n    patch: 0\n  enabled: true\n").unwrap();
-        let meta = crate::profile::ProfileMeta { emoji: Some("🎮".into()), banner: Some("banner-1.jpg".into()), ..Default::default() };
-        std::fs::create_dir_all(crate::profile::meta_dir(&p)).unwrap();
-        std::fs::write(crate::profile::meta_dir(&p).join("banner-1.jpg"), b"jpg").unwrap();
-        crate::profile::save_meta(&p, &meta).unwrap();
-        let out = tmp.path().join("x.r2z");
-        build_r2z(&p, "prof", &out).unwrap();
-        assert_eq!(read_meta(&out), Some(meta));
-        let q = tmp.path().join("imported");
-        std::fs::create_dir_all(&q).unwrap();
-        extract_configs(&out, &q).unwrap();
-        let m2 = crate::profile::load_meta(&q);
-        assert_eq!(m2.emoji.as_deref(), Some("🎮"));
-        assert!(crate::profile::banner_path(&q, &m2).is_some());
-    }
-
-    /// Codes and files shared by versions named "JustModMan" keep their extras.
-    #[test]
-    fn legacy_extras_are_read_and_migrated() {
-        use std::io::Write;
-        let tmp = tempfile::tempdir().unwrap();
-        let out = tmp.path().join("old.r2z");
-        let mut zw = zip::ZipWriter::new(std::fs::File::create(&out).unwrap());
-        let opts = zip::write::SimpleFileOptions::default();
-        zw.start_file("export.r2x", opts).unwrap();
-        zw.write_all(b"profileName: old\nmods: []\n").unwrap();
-        zw.start_file("_state/justmodman/profile.json", opts).unwrap();
-        zw.write_all(br#"{"emoji":"x","banner":"banner-1.jpg"}"#).unwrap();
-        zw.start_file("_state/justmodman/banner-1.jpg", opts).unwrap();
-        zw.write_all(b"jpg").unwrap();
-        zw.finish().unwrap();
-
-        let meta = read_meta(&out).expect("legacy extras found");
-        assert_eq!(meta.banner.as_deref(), Some("banner-1.jpg"));
-        let preview = tmp.path().join("prev.jpg");
-        assert!(extract_meta_file(&out, "banner-1.jpg", &preview).is_some());
-
-        let q = tmp.path().join("imported");
-        std::fs::create_dir_all(&q).unwrap();
-        extract_configs(&out, &q).unwrap();
-        let m2 = crate::profile::load_meta(&q);
-        assert_eq!(m2.banner.as_deref(), Some("banner-1.jpg"));
-        assert!(crate::profile::banner_path(&q, &m2).is_some());
-        assert!(crate::profile::meta_dir(&q).is_dir());
-        assert!(!q.join("_state").join("justmodman").exists(), "legacy folder moved");
-    }
-}
+#[path = "tests/export_meta_tests.rs"]
+mod meta_tests;

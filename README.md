@@ -29,6 +29,7 @@ If you used r2modman before, you will feel at home. Kastrel works with the same 
 - 📁 **Profiles.** Keep different mod setups side by side, for example one for playing with friends and one for solo runs. Give each profile its own picture or emoji.
 - 🔗 **Share with friends.** Send a profile as a short code or a file, and your friends get exactly the same mods.
 - ⚙️ **Change mod settings without a text editor.** Switches, dropdowns and text fields instead of raw config files.
+- 🎛️ **Settings per game and per profile.** Keep the app's settings, or give one game (or one profile) its own theme, launch arguments, Archipelago overlay key and more. The gear on a game opens its settings.
 - ↩️ **Undo.** Removed the wrong mod? Press Ctrl+Z.
 - 🖱️ **Feels like a normal app.** Drag and drop to sort, right click menus, keyboard shortcuts, and you can drop mod files onto the window to add them.
 - 🌍 **English and German.**

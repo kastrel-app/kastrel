@@ -175,8 +175,13 @@ impl Recipes {
     /// Download the current list. Returns it if it is newer than what `cache_file` and the
     /// bundled list provide.
     pub fn update(cache_file: &Path) -> Result<Option<Self>> {
+        Self::update_from(cache_file, UPDATE_URL)
+    }
+
+    /// [`Recipes::update`] from the list at `url`.
+    pub(crate) fn update_from(cache_file: &Path, url: &str) -> Result<Option<Self>> {
         let current = Self::load(cache_file);
-        let text = crate::thunderstore::agent().get(UPDATE_URL).timeout(std::time::Duration::from_secs(20)).call()?.into_string()?;
+        let text = crate::thunderstore::agent().get(url).timeout(std::time::Duration::from_secs(20)).call()?.into_string()?;
         let latest: Self = serde_json::from_str(&text)?;
         if latest.revision <= current.revision {
             return Ok(None);
@@ -194,55 +199,5 @@ impl Recipes {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bundled_recipes_are_consistent() {
-        let r = Recipes::bundled();
-        assert!(r.revision >= 1);
-        for x in &r.recipes {
-            assert!(!x.game.is_empty() && !x.ap_game.is_empty() && x.package.contains('-'), "{x:?}");
-            if let Some(b) = &x.bridge {
-                assert!(!b.plugin.is_empty() && !b.steps.is_empty());
-                assert!(b.trigger == "start" || b.trigger.starts_with("method:") || b.trigger.starts_with("scene:"), "{}", b.trigger);
-                assert!(b.before.is_empty() || b.trigger.starts_with("method:"), "before steps need a method trigger");
-                for c in b.wait.iter().chain(&b.guard).chain(&b.before_guard) {
-                    for alternative in c.split(" || ") {
-                        let op = alternative.trim().split(' ').next().unwrap();
-                        assert!(["isnull", "notnull", "istrue", "isfalse", "equal", "notequal"].contains(&op), "{c}");
-                        assert!(!op.ends_with("equal") || alternative.contains(" == "), "{c}");
-                    }
-                }
-                for s in b.steps.iter().chain(&b.before) {
-                    let op = s.split(' ').next().unwrap();
-                    assert!(["set", "call", "new"].contains(&op), "{s}");
-                }
-            }
-            if let Some(c) = &x.config {
-                assert!(c.file.starts_with("BepInEx/config/") && !c.section.is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn manual_lines_fill_placeholders() {
-        let r = Recipes::bundled();
-        let lc = r.recipes.iter().find(|x| x.game == "LethalCompany").unwrap();
-        let mut ap = ApProfile { host: "archipelago.gg".into(), port: 38281, slot: "Me".into(), ..Default::default() };
-        assert_eq!(lc.manual_lines(&ap), vec!["/connect archipelago.gg:38281", "Me", "n"]);
-        ap.password = "pw".into();
-        assert_eq!(lc.manual_lines(&ap)[2], "pw");
-    }
-
-    #[test]
-    fn newer_cache_wins() {
-        let tmp = tempfile::tempdir().unwrap();
-        let f = tmp.path().join("recipes.json");
-        assert_eq!(Recipes::load(&f), Recipes::bundled());
-        std::fs::write(&f, r#"{"revision": 0, "recipes": []}"#).unwrap();
-        assert_eq!(Recipes::load(&f), Recipes::bundled());
-        std::fs::write(&f, r#"{"revision": 99999, "recipes": [{"game": "X", "ap_game": "X", "package": "A-B"}]}"#).unwrap();
-        assert_eq!(Recipes::load(&f).recipes.len(), 1);
-    }
-}
+#[path = "../tests/archipelago_recipe.rs"]
+mod tests;

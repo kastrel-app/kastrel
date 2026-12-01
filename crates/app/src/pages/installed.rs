@@ -11,7 +11,6 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::Sizable;
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::component::Disableable as _;
 use kastrel_core::deps;
 use kastrel_core::manifest::InstalledMod;
 use kastrel_core::settings::{DisabledPosition, SortBy, SortDirection};
@@ -271,7 +270,7 @@ impl Workspace {
                 if s.contains(&n) { s.clone() } else { vec![n.clone()] }
             }
         };
-        let (w1, w2, w3, w4, w5, w6, w7, w8) = (ws.clone(), ws.clone(), ws.clone(), ws.clone(), ws.clone(), ws.clone(), ws.clone(), ws.clone());
+        let (w1, w2, w3, w4, w5, w6, w7) = (ws.clone(), ws.clone(), ws.clone(), ws.clone(), ws.clone(), ws.clone(), ws);
         let (s1, s2, s3) = (sel_names.clone(), sel_names.clone(), sel_names.clone());
         let n1 = name.clone();
         let n2 = name.clone();
@@ -330,7 +329,6 @@ impl Workspace {
             let names = s3(cx);
             w7.update(cx, |this, cx| this.request_uninstall(names, window, cx))
         }))
-        .when(false, |m| m.item(PopupMenuItem::new("").on_click(move |_, _, cx| w8.update(cx, |_, _| {}))))
     }
 
     pub fn render_installed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -592,7 +590,7 @@ impl Workspace {
                 div()
                     .id("mod-list")
                     .track_scroll(&self.hero_scroll)
-                    .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .key_context("ModList")
                     .track_focus(&self.list_focus)
                     .flex_1()
@@ -638,7 +636,7 @@ impl Workspace {
         let p = self.pal;
         let ws = cx.entity();
         let selected = self.inst.selected.contains(&m.name);
-        let expanded = self.inst.expanded.contains(&m.name) || self.settings.expanded_cards && !self.inst.expanded.contains(&format!("!{}", m.name));
+        let expanded = self.inst.expanded.contains(&m.name) || self.eff().expanded_cards && !self.inst.expanded.contains(&format!("!{}", m.name));
         let is_loader = self.eco.is_modloader(game, &m.name);
         // the mod loader always loads first, so where it stands in the list means nothing
         let can_reorder = can_reorder && !is_loader;
@@ -653,13 +651,36 @@ impl Workspace {
         let drag_names = if selected { self.inst.selected.clone() } else { vec![m.name.clone()] };
         let drag_label = if drag_names.len() > 1 { format!("{} mods", drag_names.len()) } else { m.display_name.clone() };
         let pal = self.pal;
-        let funky = self.settings.funky_mode_enabled;
+        let funky = self.eff().funky_mode_enabled;
 
+        // the mod itself (picture and names) is the button that selects it; its switch, its
+        // expander and the buttons in its details sit beside it, not inside it
+        let select = cx.listener({
+            let n = name.clone();
+            move |this, ev: &ClickEvent, window, cx| {
+                window.focus(&this.list_focus, cx);
+                this.click_mod(&n, ev.modifiers(), &visible_names);
+                if ev.click_count() == 2 {
+                    let en = this.mods.iter().find(|m| m.name == n).map(|m| m.enabled).unwrap_or(true);
+                    this.request_toggle(&n, !en, window, cx);
+                }
+                cx.notify()
+            }
+        });
         let header = div()
             .flex()
             .items_center()
             .gap_3()
-            .when(can_reorder, |d| d.child(icon(IconName::GripVertical).size_4().text_color(p.dim).cursor_grab()))
+            .child(
+                pressable(SharedString::from(format!("mod-{}", m.name)))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .accessibility_label(m.display_name.clone())
+                    .on_click(select)
+                    .when(can_reorder, |d| d.child(icon(IconName::GripVertical).size_4().text_color(p.dim).cursor_grab()))
             .child(
                 div()
                     .size(px(48.))
@@ -703,6 +724,7 @@ impl Workspace {
                     )
                     .child(div().text_xs().text_color(p.dim).truncate().child(format!("v{} {} {}", m.version, tr("by"), m.author_name))),
             )
+            )
             .when(ap_locked, |d| d.child(icon(IconName::Lock).size_4().text_color(p.dim)))
             .when(!is_loader && !ap_locked, |d| {
                 let ws = ws.clone();
@@ -720,8 +742,7 @@ impl Workspace {
             })
             .child({
                 let n = name.clone();
-                div()
-                    .id(SharedString::from(format!("exp-{}", m.name)))
+                pressable(SharedString::from(format!("exp-{}", m.name)))
                     .size(px(26.))
                     .rounded(px(6.))
                     .flex()
@@ -733,7 +754,7 @@ impl Workspace {
                     .child(icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }).size_4())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        let expanded_default = this.settings.expanded_cards;
+                        let expanded_default = this.eff().expanded_cards;
                         let neg = format!("!{n}");
                         if expanded_default {
                             if this.inst.expanded.contains(&neg) { this.inst.expanded.remove(&neg); } else { this.inst.expanded.insert(neg); }
@@ -827,7 +848,7 @@ impl Workspace {
         });
 
         let row = div()
-            .id(SharedString::from(format!("mod-{}", m.name)))
+            .id(SharedString::from(format!("mod-row-{}", m.name)))
             .flex()
             .flex_col()
             .px_4()
@@ -840,18 +861,6 @@ impl Workspace {
             .cursor_pointer()
             .child(header)
             .children(details)
-            .on_click(cx.listener({
-                let n = name.clone();
-                move |this, ev: &ClickEvent, window, cx| {
-                    window.focus(&this.list_focus, cx);
-                    this.click_mod(&n, ev.modifiers(), &visible_names);
-                    if ev.click_count() == 2 {
-                        let en = this.mods.iter().find(|m| m.name == n).map(|m| m.enabled).unwrap_or(true);
-                        this.request_toggle(&n, !en, window, cx);
-                    }
-                    cx.notify()
-                }
-            }))
             .on_mouse_down(MouseButton::Right, cx.listener({
                 let n = name.clone();
                 move |this, _, _, cx| {
@@ -894,3 +903,7 @@ impl Workspace {
         .detach();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/installed.rs"]
+mod tests;

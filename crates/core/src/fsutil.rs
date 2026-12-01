@@ -137,42 +137,64 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<()> {
 
 /// Open a path (file or folder) with the OS default handler.
 pub fn open_path(p: &Path) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer").arg(p).spawn();
+    if crate::sandbox::active() {
+        return;
     }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
-    }
+    let _ = open_path_command(p).spawn();
+}
+
+/// The command [`open_path`] runs.
+pub(crate) fn open_path_command(p: &Path) -> std::process::Command {
+    let mut c = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" });
+    c.arg(p);
+    c
 }
 
 /// Reveal a file in the OS file manager (selected).
 pub fn reveal_path(p: &Path) {
+    if crate::sandbox::active() {
+        return;
+    }
+    if let Some(mut c) = reveal_command(p) {
+        let _ = c.spawn();
+    }
+}
+
+/// The command [`reveal_path`] runs (elsewhere than on Windows: opens the parent folder).
+pub(crate) fn reveal_command(p: &Path) -> Option<std::process::Command> {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+        let mut c = std::process::Command::new("explorer");
+        c.arg(format!("/select,{}", p.display()));
+        Some(c)
     }
     #[cfg(not(windows))]
     {
-        if let Some(parent) = p.parent() {
-            open_path(parent);
-        }
+        p.parent().map(open_path_command)
     }
 }
 
 pub fn open_url(url: &str) {
+    if crate::sandbox::active() {
+        return;
+    }
+    let _ = open_url_command(url).spawn();
+}
+
+/// The command [`open_url`] runs.
+pub(crate) fn open_url_command(url: &str) -> std::process::Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(0x08000000)
-            .spawn();
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]).creation_flags(0x08000000);
+        c
     }
     #[cfg(not(windows))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
     }
 }
 
@@ -218,28 +240,5 @@ fn strip_verbatim(p: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
-mod real_path_tests {
-    use super::*;
-
-    #[test]
-    fn strips_verbatim_prefix() {
-        let bs = '\u{5c}';
-        assert_eq!(VERBATIM.len(), 4);
-        assert_eq!(strip_verbatim(Path::new(&format!("{VERBATIM}C:{bs}a{bs}b.dll"))), PathBuf::from(format!("C:{bs}a{bs}b.dll")));
-        assert_eq!(strip_verbatim(Path::new(&format!("{VERBATIM}UNC{bs}srv{bs}share{bs}x"))), PathBuf::from(format!("{bs}{bs}srv{bs}share{bs}x")));
-        assert_eq!(strip_verbatim(Path::new(r"C:\plain")), PathBuf::from(r"C:\plain"));
-    }
-
-    #[test]
-    fn resolves_existing_and_keeps_missing() {
-        let dir = std::env::temp_dir();
-        let r = real_path(&dir);
-        assert!(r.exists());
-        assert!(!r.to_string_lossy().starts_with(VERBATIM));
-        if cfg!(windows) {
-            assert!(std::fs::canonicalize(&dir).unwrap().to_string_lossy().starts_with(VERBATIM), "canonicalize yields verbatim paths on Windows");
-        }
-        let missing = dir.join("kastrel-definitely-missing-xyz").join("a.dll");
-        assert_eq!(real_path(&missing), missing);
-    }
-}
+#[path = "tests/fsutil.rs"]
+mod real_path_tests;

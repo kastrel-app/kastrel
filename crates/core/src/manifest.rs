@@ -207,44 +207,5 @@ pub fn write_mod_list(profile_dir: &Path, mods: &[InstalledMod]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn roundtrip_real_format() {
-        let text = r#"- manifestVersion: 1
-  name: Hamunii-DetourContext_Dispose_Fix
-  authorName: Hamunii
-  websiteUrl: >-
-    https://thunderstore.io/c/lethal-company/p/Hamunii/DetourContext_Dispose_Fix/
-  displayName: DetourContext_Dispose_Fix
-  description: >-
-    A BepInEx patcher to fix MonoMod.RuntimeDetour's DetourContext.Dispose not
-    working.
-  gameVersion: '0'
-  networkMode: both
-  packageType: other
-  installMode: managed
-  installedAtTime: 1795943520615
-  loaders: []
-  dependencies:
-    - BepInEx-BepInExPack-5.4.2100
-  incompatibilities: []
-  optionalDependencies: []
-  versionNumber:
-    major: 1
-    minor: 0
-    patch: 9
-  enabled: true
-"#;
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("mods.yml"), text).unwrap();
-        let mods = read_mod_list(dir.path()).unwrap();
-        assert_eq!(mods.len(), 1);
-        assert_eq!(mods[0].version, Version::new(1, 0, 9));
-        assert!(mods[0].enabled);
-        assert_eq!(mods[0].dependencies, vec!["BepInEx-BepInExPack-5.4.2100"]);
-        write_mod_list(dir.path(), &mods).unwrap();
-        let again = read_mod_list(dir.path()).unwrap();
-        assert_eq!(mods, again);
-    }
-}
+#[path = "tests/manifest.rs"]
+mod tests;

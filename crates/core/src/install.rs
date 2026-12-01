@@ -6,7 +6,7 @@ use crate::manifest::{read_mod_list, write_mod_list, InstalledMod};
 use crate::paths::Paths;
 use crate::version::Version;
 use crate::{yaml, Error, Result};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
@@ -1005,63 +1005,6 @@ pub fn icon_path(ctx: &Ctx, m: &InstalledMod) -> Option<PathBuf> {
     b.is_file().then_some(b)
 }
 
-#[allow(dead_code)]
-fn _unused(_: Value) {}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ecosystem::Ecosystem;
-
-    fn fake_pkg(cache: &Path, name: &str, ver: &str, files: &[&str]) {
-        let d = cache.join(name).join(ver);
-        for f in files {
-            let p = rel_to_path(&d, f);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, f.as_bytes()).unwrap();
-        }
-    }
-
-    fn mk(name: &str, ver: &str) -> InstalledMod {
-        InstalledMod { name: name.into(), version: Version::parse(ver), display_name: name.into(), ..Default::default() }
-    }
-
-    #[test]
-    fn bepinex_install_toggle_uninstall() {
-        let tmp = tempfile::tempdir().unwrap();
-        let paths = Paths::new(tmp.path().join("root"), tmp.path().join("app"));
-        let eco = Ecosystem::bundled();
-        let game = eco.games.iter().find(|g| g.internal_folder_name == "LethalCompany").unwrap().clone();
-        let ctx = Ctx::new(&paths, &eco, &game, "Test");
-        let cache = paths.cache_dir("LethalCompany");
-        fake_pkg(&cache, "BepInEx-BepInExPack", "5.4.2100", &[
-            "manifest.json", "icon.png", "BepInExPack/winhttp.dll", "BepInExPack/doorstop_config.ini",
-            "BepInExPack/BepInEx/core/BepInEx.Preloader.dll",
-        ]);
-        fake_pkg(&cache, "Foo-Bar", "1.0.0", &["manifest.json", "icon.png", "Bar.dll", "Bar.mm.dll", "config/bar.cfg", "plugins/sub/x.dll"]);
-        let loader = mk("BepInEx-BepInExPack", "5.4.2100");
-        let plugin = mk("Foo-Bar", "1.0.0");
-        install_mod(&ctx, &loader).unwrap();
-        install_mod(&ctx, &plugin).unwrap();
-        let p = &ctx.profile;
-        assert!(p.join("winhttp.dll").exists());
-        assert!(p.join("BepInEx/core/BepInEx.Preloader.dll").exists());
-        assert!(p.join("BepInEx/plugins/Foo-Bar/Bar.dll").exists());
-        assert!(p.join("BepInEx/plugins/Foo-Bar/manifest.json").exists());
-        assert!(p.join("BepInEx/monomod/Foo-Bar/Bar.mm.dll").exists());
-        assert!(p.join("BepInEx/config/bar.cfg").exists());
-        assert!(p.join("BepInEx/plugins/Foo-Bar/sub/x.dll").exists());
-        set_enabled(&ctx, &plugin, false).unwrap();
-        assert!(p.join("BepInEx/plugins/Foo-Bar/Bar.dll.old").exists());
-        let mut disabled = plugin.clone();
-        disabled.enabled = false;
-        set_enabled(&ctx, &disabled, true).unwrap();
-        assert!(p.join("BepInEx/plugins/Foo-Bar/Bar.dll").exists());
-        uninstall_mod(&ctx, &plugin).unwrap();
-        assert!(!p.join("BepInEx/plugins/Foo-Bar").exists());
-        assert!(!p.join("BepInEx/monomod/Foo-Bar").exists());
-        assert!(p.join("BepInEx/config/bar.cfg").exists());
-        uninstall_mod(&ctx, &loader).unwrap();
-        assert!(!p.join("winhttp.dll").exists());
-    }
-}
+#[path = "tests/install.rs"]
+mod tests;

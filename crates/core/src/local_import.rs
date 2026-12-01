@@ -154,14 +154,5 @@ pub fn import(ctx: &Ctx, path: &Path, info: &LocalModInfo) -> Result<Vec<Install
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn names() {
-        let i = from_file_name(Path::new("C:/x/Author-Cool-1.2.3.zip"));
-        assert_eq!((i.author.as_str(), i.name.as_str(), i.major, i.minor, i.patch), ("Author", "Cool", 1, 2, 3));
-        let j = from_file_name(Path::new("MyMod.dll"));
-        assert_eq!(j.name, "MyMod");
-        assert_eq!(j.author, "Unknown");
-    }
-}
+#[path = "tests/local_import.rs"]
+mod tests;

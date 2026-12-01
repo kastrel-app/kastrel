@@ -6,12 +6,20 @@ pub fn inbox_dir(app_dir: &Path) -> PathBuf {
     app_dir.join("inbox")
 }
 
+/// The mutex every running Kastrel holds.
+const MUTEX: &str = "Local\\Kastrel-SingleInstance";
+
 /// Returns true if another instance is already running.
-#[cfg(windows)]
 pub fn already_running() -> bool {
+    already_running_named(MUTEX)
+}
+
+/// [`already_running`] for the mutex `name` (tests use names of their own).
+#[cfg(windows)]
+pub fn already_running_named(name: &str) -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name: Vec<u16> = "Local\\Kastrel-SingleInstance\0".encode_utf16().collect();
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -24,7 +32,7 @@ pub fn already_running() -> bool {
     }
 }
 #[cfg(not(windows))]
-pub fn already_running() -> bool {
+pub fn already_running_named(_name: &str) -> bool {
     false
 }
 
@@ -33,9 +41,14 @@ pub fn already_running() -> bool {
 /// Same result as [`already_running`], which must not be called again afterwards (a second call
 /// would find this process's own mutex).
 pub fn wait_for_previous(timeout: std::time::Duration) -> bool {
+    wait_for_previous_named(MUTEX, timeout)
+}
+
+/// [`wait_for_previous`] for the mutex `name`.
+pub fn wait_for_previous_named(name: &str, timeout: std::time::Duration) -> bool {
     let start = std::time::Instant::now();
     loop {
-        if !already_running() {
+        if !already_running_named(name) {
             return false;
         }
         if start.elapsed() >= timeout {

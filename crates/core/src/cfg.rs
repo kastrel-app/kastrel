@@ -221,21 +221,5 @@ fn patch_text_or_append(text: &str, secs: &[Section]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    const SAMPLE: &str = "## Settings file was created by plugin X v1.0.0\n\n[General]\n\n## Description\n# Setting type: Boolean\n# Default value: true\nEnabled = true\n\n## Pick one\n# Setting type: Mode\n# Default value: A\n# Acceptable values: C, A, B\nMode = A\n";
-    #[test]
-    fn parse_and_save() {
-        let mut s = parse(SAMPLE);
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].entries[0].display, DisplayType::Boolean);
-        assert_eq!(s[0].entries[1].options(), vec!["A", "B", "C"]);
-        s[0].entries[0].value = "false".into();
-        let out = serialize(&s);
-        assert!(out.starts_with("[General]\n\n## Description\n"));
-        assert!(out.contains("Enabled = false\n\n"));
-        let p = patch_text(SAMPLE, &s);
-        assert!(p.starts_with("## Settings file"));
-        assert!(p.contains("Enabled = false\n"));
-    }
-}
+#[path = "tests/cfg.rs"]
+mod tests;

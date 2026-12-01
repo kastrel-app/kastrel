@@ -2,7 +2,8 @@
 
 /// `ror2mm://v1/install/thunderstore.io/Owner/Name/1.0.0/` -> `Owner-Name-1.0.0`
 pub fn parse(url: &str) -> Option<String> {
-    let lower = url.to_lowercase();
+    // ASCII only: the offset found in `lower` must be the same in `url`
+    let lower = url.to_ascii_lowercase();
     let start = lower.find("ror2mm://")?;
     let rest = &url[start + "ror2mm://".len()..];
     let rest = rest.strip_prefix("v1/install/")?;
@@ -23,15 +24,26 @@ pub fn parse(url: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn register(exe: &std::path::Path) -> std::io::Result<()> {
     use winreg::enums::*;
+    if crate::sandbox::active() {
+        return Ok(());
+    }
     let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _) = hkcu.create_subkey(r"Software\Classes\ror2mm")?;
-    key.set_value("", &"URL:ror2mm Protocol")?;
-    key.set_value("URL Protocol", &"")?;
-    let (icon, _) = key.create_subkey("DefaultIcon")?;
-    icon.set_value("", &format!("\"{}\",0", exe.display()))?;
-    let (cmd, _) = key.create_subkey(r"shell\open\command")?;
-    cmd.set_value("", &format!("\"{}\" \"%1\"", exe.display()))?;
+    for (path, name, value) in register_values(exe) {
+        let (key, _) = hkcu.create_subkey(path)?;
+        key.set_value(name, &value)?;
+    }
     Ok(())
+}
+
+/// What [`register`] writes below `HKEY_CURRENT_USER`: (key, value name, value).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn register_values(exe: &std::path::Path) -> Vec<(&'static str, &'static str, String)> {
+    vec![
+        (r"Software\Classes\ror2mm", "", "URL:ror2mm Protocol".into()),
+        (r"Software\Classes\ror2mm", "URL Protocol", String::new()),
+        (r"Software\Classes\ror2mm\DefaultIcon", "", format!("\"{}\",0", exe.display())),
+        (r"Software\Classes\ror2mm\shell\open\command", "", format!("\"{}\" \"%1\"", exe.display())),
+    ]
 }
 
 #[cfg(windows)]
@@ -54,11 +66,5 @@ pub fn registered_command() -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn parse() {
-        assert_eq!(super::parse("ror2mm://v1/install/thunderstore.io/bbepis/BepInExPack/5.4.2117/").as_deref(), Some("bbepis-BepInExPack-5.4.2117"));
-        assert_eq!(super::parse("ror2mm://v1/install/beta.thunderstore.io/a/b/1.0.0").as_deref(), Some("a-b-1.0.0"));
-        assert!(super::parse("ror2mm://v1/install/evil.com/a/b/1.0.0").is_none());
-    }
-}
+#[path = "tests/protocol.rs"]
+mod tests;

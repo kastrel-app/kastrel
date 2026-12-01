@@ -16,30 +16,15 @@ pub enum Page {
     Browse,
     Configs,
     ConfigEdit(PathBuf),
-    GameSettings,
     Downloads,
     Settings,
     Help,
 }
 
 impl Page {
-    pub fn title(&self) -> String {
-        match self {
-            Page::Home => tr("Games").into(),
-            Page::Installed => tr("Installed mods").into(),
-            Page::Browse => tr("Browse Thunderstore").into(),
-            Page::Configs => tr("Config editor").into(),
-            Page::ConfigEdit(p) => p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-            Page::Downloads => "Downloads".into(),
-            Page::Settings => tr("Settings").into(),
-            Page::Help => tr("Help").into(),
-            Page::GameSettings => tr("Game settings").into(),
-        }
-    }
-
     /// Pages that live inside a game (shown below the game header).
     pub fn is_game_page(&self) -> bool {
-        matches!(self, Page::Installed | Page::Browse | Page::Configs | Page::ConfigEdit(_) | Page::GameSettings)
+        matches!(self, Page::Installed | Page::Browse | Page::Configs | Page::ConfigEdit(_))
     }
 }
 
@@ -102,6 +87,40 @@ impl Job {
     }
 }
 
+impl JobState {
+    /// How far along, 0 to 100: downloading is the first 80 %, installing the rest.
+    pub fn progress(&self) -> f32 {
+        match self {
+            JobState::Queued => 0.,
+            JobState::Downloading { pct, .. } => pct * 0.8,
+            JobState::Installing { i, n, .. } => 80. + 20. * (*i as f32 / (*n).max(1) as f32),
+            JobState::Done | JobState::Failed(_) => 100.,
+        }
+    }
+
+    /// A short line for small places: "Downloading 42 %", "Installing 3/12".
+    pub fn short(&self) -> String {
+        match self {
+            JobState::Queued => tr("Waiting…").into(),
+            JobState::Downloading { pct, extracting, .. } => format!("{} {:.0} %", if *extracting { tr("Extracting") } else { tr("Downloading") }, pct),
+            JobState::Installing { i, n, .. } => format!("{} {}/{n}", tr("Installing"), (i + 1).min(*n)),
+            JobState::Done => tr("Download complete").into(),
+            JobState::Failed(_) => tr("Failed").into(),
+        }
+    }
+}
+
+/// The active jobs of a game (and profile) taken together: progress 0 to 100 and a line.
+pub fn jobs_progress<'a>(jobs: impl Iterator<Item = &'a Job>) -> Option<(f32, String)> {
+    let active: Vec<&Job> = jobs.filter(|j| j.active()).collect();
+    if active.is_empty() {
+        return None;
+    }
+    let pct = active.iter().map(|j| j.state.progress()).sum::<f32>() / active.len() as f32;
+    let line = if active.len() == 1 { active[0].state.short() } else { format!("{} · {:.0} %", plural(active.len(), "download"), pct) };
+    Some((pct, line))
+}
+
 /// Reversible user actions (Ctrl+Z / Ctrl+Y).
 #[derive(Clone, Debug)]
 pub enum UndoAction {
@@ -137,6 +156,7 @@ pub fn plural(n: usize, word: &str) -> String {
             "setting" => ("Einstellung", "Einstellungen"),
             "package" => ("Paket", "Pakete"),
             "profile" => ("Profil", "Profile"),
+            "download" => ("Download", "Downloads"),
             other => (other, other),
         };
         return if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };

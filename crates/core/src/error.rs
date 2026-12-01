@@ -115,3 +115,7 @@ impl<T, E: Into<Error>> Context<T> for std::result::Result<T, E> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "tests/error.rs"]
+mod tests;

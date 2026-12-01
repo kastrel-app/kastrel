@@ -1,14 +1,8 @@
 //! Profiles page: create, rename, duplicate, delete, import and export.
 use crate::i18n::tr;
 use crate::state::*;
-use crate::widgets::*;
 use crate::workspace::*;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::Sizable;
 use gpui_kit::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use kastrel_core::{export, fsutil, profile, Error};
 
 impl Workspace {
@@ -96,7 +90,7 @@ impl Workspace {
         let paths = self.paths.clone();
         let eco = self.eco.clone();
         let tx = self.tx.clone();
-        let ignore_cache = self.settings.ignore_cache;
+        let ignore_cache = self.eff().ignore_cache;
         self.set.importing = Some(target.clone());
         let id = self.next_job;
         self.next_job += 1;
@@ -199,3 +193,7 @@ impl Workspace {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/profiles.rs"]
+mod tests;

@@ -8,11 +8,38 @@ static LANG: AtomicU8 = AtomicU8::new(0);
 pub const LOCALES: &[(&str, &str)] = &[("en", "English"), ("de", "Deutsch")];
 
 pub fn set_locale(code: &str) {
+    // tests: only the test that switches the language sees it, not the ones running beside it
+    #[cfg(test)]
+    {
+        set_test_locale(Some(code.starts_with("de")));
+        return;
+    }
+    #[allow(unreachable_code)]
     LANG.store(if code.starts_with("de") { 1 } else { 0 }, Ordering::Relaxed);
 }
 
 pub fn locale() -> &'static str {
-    if LANG.load(Ordering::Relaxed) == 1 { "de" } else { "en" }
+    if german() { "de" } else { "en" }
+}
+
+fn german() -> bool {
+    #[cfg(test)]
+    if let Some(de) = TEST_LANG.with(|l| l.get()) {
+        return de;
+    }
+    LANG.load(Ordering::Relaxed) == 1
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests in German without switching the language of the tests running beside them.
+    static TEST_LANG: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests only: this thread speaks German (`true`), English, or follows [`set_locale`] (`None`).
+#[cfg(test)]
+pub fn set_test_locale(de: Option<bool>) {
+    TEST_LANG.with(|l| l.set(de));
 }
 
 /// System UI language (used on first start).
@@ -34,7 +61,7 @@ pub fn system_locale() -> String {
 }
 
 pub fn tr(s: &'static str) -> &'static str {
-    if LANG.load(Ordering::Relaxed) == 1 {
+    if german() {
         DE.get(s).copied().unwrap_or(s)
     } else {
         s
@@ -441,6 +468,7 @@ static DE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Fill", "Füllen"),
         ("Show the whole image; the rest stays transparent", "Ganzes Bild zeigen; der Rest bleibt transparent"),
         ("Fill the frame completely; edges are cut off", "Rahmen komplett füllen; Ränder werden abgeschnitten"),
+        ("Picture section: drag it or move it with the arrow keys, + and - zoom", "Bildausschnitt: ziehen oder mit den Pfeiltasten verschieben, + und - zoomen"),
         ("Kastrel profile", "Kastrel-Profil"),
         ("Installing…", "Installiere…"),
         ("Show details", "Details anzeigen"),
@@ -536,7 +564,7 @@ static DE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Disable half of your mods and test again, then keep halving until you find the mod causing it. Some mods also have performance options in the config editor.", "Deaktiviere die Hälfte deiner Mods und teste erneut. Halbiere so lange weiter, bis du die Ursache gefunden hast. Manche Mods haben auch Performance-Optionen im Config-Editor."),
         ("Copy the contents of the profile folder into the server folder. You find the profile folder in the profile menu under Open folder.", "Kopiere den Inhalt des Profilordners in den Serverordner. Den Profilordner öffnest du im Profilmenü über „Ordner öffnen“."),
         ("Started directly from Steam, the game runs without mods. To start it modded from Steam, add this to the game's launch options:", "Direkt über Steam gestartet läuft das Spiel ohne Mods. Um es aus Steam gemoddet zu starten, trag das in die Startoptionen des Spiels ein:"),
-        ("Try Reset installation in the Game settings tab.", "Versuche „Installation zurücksetzen“ im Tab „Spiel-Einstellungen“."),
+        ("Try Reset installation in the game's settings (the gear at the top right of its header).", "Versuche „Installation zurücksetzen“ in den Einstellungen des Spiels (Zahnrad oben rechts im Kopfbereich)."),
         ("Open the r2modman wiki", "r2modman-Wiki öffnen"),
         ("Profiles, mods.yml, profile codes and .r2z files are fully compatible. Under Settings, Data & folders you can import your r2modman profiles or use r2modman's data folder directly.", "Profile, mods.yml, Profilcodes und .r2z-Dateien sind voll kompatibel. Unter Einstellungen, Daten & Ordner kannst du deine r2modman-Profile übernehmen oder den r2modman-Ordner direkt nutzen."),
         ("The \"Install with Mod Manager\" buttons on thunderstore.io open Kastrel once it is set as the handler (Settings, Behaviour).", "Die Buttons „Install with Mod Manager“ auf thunderstore.io öffnen Kastrel, sobald es als Standard festgelegt ist (Einstellungen, Verhalten)."),
@@ -797,6 +825,92 @@ static DE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Playing", "Spielt"),
         ("Ready", "Bereit"),
         ("Offline", "Offline"),
+        // ---- settings per game and profile
+        ("Launch arguments of this profile", "Startargumente dieses Profils"),
+        ("Settings of this profile", "Einstellungen dieses Profils"),
+        ("chosen for this game or profile", "für dieses Spiel oder Profil gewählt"),
+        ("All settings", "Alle Einstellungen"),
+        ("Archipelago links your game with other players in a multiworld room. How the companion shows up can differ per game or profile; the room itself is set for each profile.", "Archipelago verbindet dein Spiel mit anderen Spielern in einem Multiworld-Raum. Wie der Begleiter erscheint, kann je Spiel oder Profil anders sein; den Raum selbst legt jedes Profil fest."),
+        ("Archipelago room", "Archipelago-Raum"),
+        ("As the game", "Wie das Spiel"),
+        ("Change in the app's settings", "In den App-Einstellungen ändern"),
+        ("Change in the game's settings", "In den Spiel-Einstellungen ändern"),
+        ("Choose the drive for this game's profiles, mods and download cache.", "Wähle das Laufwerk für die Profile, Mods und den Download-Cache dieses Spiels."),
+        ("Clean all caches", "Alle Caches leeren"),
+        ("Companion & overlay", "Begleiter & Overlay"),
+        ("Connection", "Verbindung"),
+        ("Customise…", "Anpassen…"),
+        ("DeathLink", "DeathLink"),
+        ("Edit connection…", "Verbindung bearbeiten…"),
+        ("Emoji, icon and banner shown for this profile in the header and in lists.", "Emoji, Symbol und Banner, die für dieses Profil im Kopfbereich und in Listen erscheinen."),
+        ("For all games", "Für alle Spiele"),
+        ("For the whole game", "Für das ganze Spiel"),
+        ("How the Archipelago companion shows up while you play: as a window of its own that opens with the game, or not by itself.", "Wie der Archipelago-Begleiter beim Spielen erscheint: als eigenes Fenster, das sich mit dem Spiel öffnet, oder nicht von selbst."),
+        ("How the Archipelago companion shows up while you play: as an overlay over the game, called up with the key below, as a window of its own that opens with the game, or not by itself.", "Wie der Archipelago-Begleiter beim Spielen erscheint: als Overlay über dem Spiel, aufgerufen mit der Taste unten, als eigenes Fenster, das sich mit dem Spiel öffnet, oder nicht von selbst."),
+        ("Integrations", "Integrationen"),
+        ("Kastrel does not know how to connect this game to Archipelago yet. You can still enter a room to follow it in the companion.", "Kastrel kann dieses Spiel noch nicht mit Archipelago verbinden. Du kannst trotzdem einen Raum eintragen, um ihn im Begleiter zu verfolgen."),
+        ("Look of the profile", "Aussehen des Profils"),
+        ("No game or profile matches your search.", "Kein Spiel und kein Profil passt zu deiner Suche."),
+        ("Open companion", "Begleiter öffnen"),
+        ("Plays in the room at", "Spielt im Raum unter"),
+        ("Reset all", "Alles zurücksetzen"),
+        ("Reset these settings?", "Diese Einstellungen zurücksetzen?"),
+        ("Search games and profiles…", "Spiele und Profile durchsuchen…"),
+        ("Set for this game", "Für dieses Spiel gewählt"),
+        ("Set for this profile", "Für dieses Profil gewählt"),
+        ("Set up…", "Einrichten…"),
+        ("Settings for", "Einstellungen für"),
+        ("Settings for Kastrel and every game. A game, or a single profile of a game, can choose differently: pick it at the top right.", "Einstellungen für Kastrel und alle Spiele. Ein Spiel oder ein einzelnes Profil kann davon abweichen: wähle es oben rechts."),
+        ("Settings of the game", "Einstellungen des Spiels"),
+        ("Settings of the profile", "Einstellungen des Profils"),
+        ("Settings of this game and all its profiles. Whatever is not chosen here follows the app's settings.", "Einstellungen dieses Spiels und all seiner Profile. Was hier nicht gewählt ist, folgt den App-Einstellungen."),
+        ("Settings of this profile only. Whatever is not chosen here follows the game's settings, and those the app's.", "Einstellungen nur für dieses Profil. Was hier nicht gewählt ist, folgt den Einstellungen des Spiels und diese denen der App."),
+        ("The app's settings", "Die Einstellungen der App"),
+        ("The number shows how many settings a game or profile chose itself.", "Die Zahl zeigt, wie viele Einstellungen ein Spiel oder Profil selbst gewählt hat."),
+        ("This profile does not play in an Archipelago room. Set it up to connect the game and use the companion.", "Dieses Profil spielt in keinem Archipelago-Raum. Richte ihn ein, um das Spiel zu verbinden und den Begleiter zu nutzen."),
+        ("Use the app's setting", "Einstellung der App verwenden"),
+        ("Use the game's setting", "Einstellung des Spiels verwenden"),
+        ("chosen for this game", "für dieses Spiel gewählt"),
+        ("chosen for this profile", "für dieses Profil gewählt"),
+        ("go back to following the settings above. Folders, storage and the profile's mods are not touched.", "folgen wieder den übergeordneten Einstellungen. Ordner, Speicherort und die Mods des Profils bleiben unberührt."),
+        ("slot", "Slot"),
+        ("Add a game", "Spiel hinzufügen"),
+        ("Could not save the profile's settings", "Die Einstellungen des Profils konnten nicht gespeichert werden"),
+        ("No games match your search.", "Kein Spiel passt zu deiner Suche."),
+        ("Search all supported games", "Alle unterstützten Spiele durchsuchen"),
+        ("Search games", "Spiele suchen"),
+        ("Search games…", "Spiele suchen…"),
+        ("Settings of this game", "Einstellungen dieses Spiels"),
+        ("Open profile", "Profil öffnen"),
+        ("Importing…", "Wird importiert…"),
+        ("Profile imported:", "Profil importiert:"),
+        // ---- Archipelago skill tree
+        ("Skill tree", "Skillbaum"),
+        ("As soon as you are connected, your items show up here, each under whoever unlocks it.", "Sobald du verbunden bist, erscheinen hier deine Items, jedes unter dem, der es freischaltet."),
+        ("Ask the server where it lies (costs hint points)", "Den Server fragen, wo es liegt (kostet Hinweispunkte)"),
+        ("Every item of your game, hung under whoever unlocks it: the start, your own world, or the player whose world holds it. Where it lies comes from hints, so a hint moves an item out of the unknown.", "Jedes Item deines Spiels, unter dem, der es freischaltet: der Start, deine eigene Welt oder der Spieler, in dessen Welt es liegt. Wo es liegt, verraten Hinweise; ein Hinweis holt ein Item also aus dem Unbekannten."),
+        ("Given at the start", "Zum Start erhalten"),
+        ("No hint yet", "Noch kein Hinweis"),
+        ("Nobody knows where yet", "Noch weiß niemand, wo"),
+        ("Not found yet", "Noch nicht gefunden"),
+        ("Nothing in the tree matches your search.", "Nichts im Baum passt zu deiner Suche."),
+        ("Sent", "Verschickt"),
+        ("Show", "Zeige"),
+        ("Small stuff too", "Auch Kleinkram"),
+        ("Start", "Start"),
+        ("What I need", "Was ich brauche"),
+        ("What your world holds for the others, under each player. Collect its place and the item goes to them; what they asked for with a hint is marked.", "Was deine Welt für die anderen bereithält, unter jedem Spieler. Sammle den Ort ein, dann geht das Item an sie; was sie per Hinweis erfragt haben, ist markiert."),
+        ("Who waits on me", "Wer auf mich wartet"),
+        ("You unlock these yourself", "Diese schaltest du selbst frei"),
+        ("Your items", "Deine Items"),
+        ("Your world", "Deine Welt"),
+        ("Your world holds nothing more that matters for the others.", "Deine Welt hält nichts Wichtiges mehr für die anderen bereit."),
+        ("known where", "Ort bekannt"),
+        ("sent", "verschickt"),
+        ("still locked", "noch gesperrt"),
+        ("still waiting", "warten noch"),
+        ("unknown", "unbekannt"),
+        ("unlocked", "freigeschaltet"),
     ]
     .into_iter()
     .collect()

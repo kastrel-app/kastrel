@@ -103,3 +103,7 @@ pub fn download_all(
     progress(DownloadProgress { current: String::new(), downloaded: total, total, extracting: false });
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/download.rs"]
+mod tests;

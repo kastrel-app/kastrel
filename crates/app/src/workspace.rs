@@ -22,7 +22,7 @@ use kastrel_core::install::Ctx;
 use kastrel_core::launch::Mode;
 use kastrel_core::manifest::{read_mod_list, InstalledMod};
 use kastrel_core::paths::Paths;
-use kastrel_core::settings::{GameSettings, GlobalSettings};
+use kastrel_core::settings::{Effective, GameSettings, GlobalSettings, Key, Level, Overrides, Value};
 use kastrel_core::thunderstore::PackageList;
 use kastrel_core::{profile, thunderstore, Error};
 use std::collections::HashMap;
@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 const SIDEBAR_W: f32 = 272.;
 const SIDEBAR_RAIL: f32 = 68.;
 const SIDEBAR_ANIM_SECS: f32 = 0.24;
+/// How long the games search takes to open out of its icon (and fold back).
+const SEARCH_ANIM_SECS: f32 = 0.22;
 
 actions!(
     kastrel,
@@ -101,6 +103,12 @@ pub struct Workspace {
     pub games: Vec<GameEntry>,
     pub game: Option<Arc<Game>>,
     pub game_settings: GameSettings,
+    /// Settings the current profile chose differently from its game and the app.
+    pub profile_overrides: Overrides,
+    /// Theme, accent and transparency the palette was last built from.
+    look: (bool, String, bool),
+    /// The window's backdrop has to follow a changed theme or transparency.
+    backdrop_dirty: bool,
     pub platform: String,
     pub profiles: Vec<String>,
     pub profile: String,
@@ -121,6 +129,9 @@ pub struct Workspace {
     pub running: Option<RunningGame>,
     pub tray: Option<Tray>,
     pub sys: sysinfo::System,
+    /// The processes of a game that are running (the process list of the machine; tests
+    /// hand in their own).
+    pub game_pids: fn(&Game, &mut sysinfo::System) -> Vec<u32>,
     pub launch_mode: Mode,
     pub cdn: Option<String>,
     pub last_sync: Instant,
@@ -129,9 +140,18 @@ pub struct Workspace {
     pub cfg: ConfigState,
     pub set: SettingsState,
     pub update: UpdateState,
+    /// The repository releases come from (`owner/name`); none for a local build, which never
+    /// updates itself.
+    pub update_repo: Option<&'static str>,
     pub home_search: Entity<InputState>,
-    pending_errors: Vec<Error>,
-    pending_toasts: Vec<String>,
+    /// Search over the games in the sidebar; it opens out of its icon.
+    pub games_search: Entity<InputState>,
+    pub games_search_open: bool,
+    pub games_search_anim: Option<(f32, Instant)>,
+    pub(crate) pending_errors: Vec<Error>,
+    pub(crate) pending_toasts: Vec<String>,
+    /// Toasts with a button that opens a profile: (text, game, profile).
+    pending_profile_toasts: Vec<(String, String, String)>,
     pending_args: Vec<String>,
     pub show_all_games: bool,
     pub profile_counts: HashMap<String, usize>,
@@ -152,6 +172,9 @@ pub struct Workspace {
     /// Snapping hero: target state + animation start (progress value it started from, when).
     pub hero_collapsed: bool,
     pub hero_anim: Option<(f32, Instant)>,
+    /// Widths of the hero's profile row and of its profile button, as last laid out.
+    pub hero_row_w: std::rc::Rc<std::cell::Cell<f32>>,
+    pub hero_switch_w: std::rc::Rc<std::cell::Cell<f32>>,
     pub sidebar_anim: Option<(f32, Instant)>,
     pub meta: kastrel_core::profile::ProfileMeta,
     pub metas: HashMap<String, kastrel_core::profile::ProfileMeta>,
@@ -171,10 +194,10 @@ pub struct Workspace {
     pub overlay_key: Option<crate::platform_win::Hotkey>,
     /// Why the overlay key could not be registered.
     pub overlay_key_error: Option<String>,
-    /// The settings are waiting for a new key combination to be pressed, for the app or the game.
-    pub overlay_key_recording: Option<crate::archipelago::KeyScope>,
+    /// The settings are waiting for a new key combination to be pressed, for the app, the
+    /// game or the profile.
+    pub overlay_key_recording: Option<Level>,
     pub overlay_key_focus: FocusHandle,
-    pub game_key_focus: FocusHandle,
     /// The DeathLink note showing right now, and the deaths already noted (proxy port, count).
     pub death_note: Option<AnyWindowHandle>,
     pub deaths_seen: (u16, usize),
@@ -188,6 +211,13 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, args: Vec<String>) -> Self {
         let app_dir = Paths::default_app_dir();
         let settings = GlobalSettings::load(&app_dir);
+        let installed = Installed::scan(settings.steam_directory.as_deref(), false);
+        Self::boot(app_dir, installed, window, cx, args)
+    }
+
+    /// The window over the app folder `app_dir`, with the games `installed` found on the machine.
+    pub fn boot(app_dir: PathBuf, installed: Installed, window: &mut Window, cx: &mut Context<Self>, args: Vec<String>) -> Self {
+        let settings = GlobalSettings::load(&app_dir);
         let root = if settings.data_directory.is_empty() {
             app_dir.join("data")
         } else {
@@ -196,7 +226,7 @@ impl Workspace {
         let mut paths = Paths::new(root, app_dir);
         paths.game_roots = settings.game_storage.iter().map(|(k, v)| (k.clone(), PathBuf::from(v))).collect();
         let eco = Arc::new(kastrel_core::ecosystem::load_cached(&paths.ecosystem_cache()));
-        let installed = Arc::new(Installed::scan(settings.steam_directory.as_deref(), false));
+        let installed = Arc::new(installed);
         let pal = Palette::new(settings.dark_theme, &settings.accent, settings.transparency);
         theme::apply(&pal, cx);
         let (tx, rx) = channel();
@@ -207,19 +237,31 @@ impl Workspace {
             }
         })
         .detach();
+        let games_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search games…")));
+        cx.subscribe_in(&games_search, window, |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => cx.notify(),
+            // leaving the empty field folds the search back into its icon
+            InputEvent::Blur if input.read(cx).value().trim().is_empty() => this.close_games_search(window, cx),
+            // Enter opens the first game found
+            InputEvent::PressEnter { .. } => {
+                if let Some(i) = this.visible_games(cx).first().copied() {
+                    this.select_game(i, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
         let images = Images::new(paths.image_cache());
         let overlay_key_focus = cx.focus_handle();
-        let game_key_focus = cx.focus_handle();
         // clicked elsewhere while the settings waited for the key: keep the old one
-        for focus in [&overlay_key_focus, &game_key_focus] {
-            cx.on_blur(focus, window, |this: &mut Self, _, cx| {
-                if this.overlay_key_recording.take().is_some() {
-                    this.register_overlay_key();
-                    cx.notify();
-                }
-            })
-            .detach();
-        }
+        cx.on_blur(&overlay_key_focus, window, |this: &mut Self, _, cx| {
+            if this.overlay_key_recording.take().is_some() {
+                this.register_overlay_key();
+                cx.notify();
+            }
+        })
+        .detach();
+        let look = (settings.dark_theme, settings.accent.clone(), settings.transparency);
         let mut ws = Self {
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
@@ -230,6 +272,9 @@ impl Workspace {
             games: vec![],
             game: None,
             game_settings: GameSettings::default(),
+            profile_overrides: Overrides::default(),
+            look,
+            backdrop_dirty: false,
             platform: String::new(),
             profiles: vec![],
             profile: profile::DEFAULT.into(),
@@ -250,6 +295,7 @@ impl Workspace {
             running: None,
             tray: None,
             sys: sysinfo::System::new(),
+            game_pids: kastrel_core::launch::running_game_pids,
             launch_mode: Mode::Modded,
             cdn: None,
             last_sync: Instant::now(),
@@ -258,9 +304,14 @@ impl Workspace {
             cfg: ConfigState::new(window, cx),
             set: SettingsState::new(window, cx),
             update: UpdateState::Idle,
+            update_repo: kastrel_core::update::repo(),
             home_search,
+            games_search,
+            games_search_open: false,
+            games_search_anim: None,
             pending_errors: vec![],
             pending_toasts: vec![],
+            pending_profile_toasts: vec![],
             pending_args: args,
             show_all_games: false,
             profile_counts: HashMap::new(),
@@ -279,6 +330,8 @@ impl Workspace {
             hero_scroll: ScrollHandle::new(),
             hero_collapsed: false,
             hero_anim: None,
+            hero_row_w: Default::default(),
+            hero_switch_w: Default::default(),
             sidebar_anim: None,
             meta: Default::default(),
             metas: HashMap::new(),
@@ -293,7 +346,6 @@ impl Workspace {
             overlay_key_error: None,
             overlay_key_recording: None,
             overlay_key_focus,
-            game_key_focus,
             overlay: None,
             death_note: None,
             deaths_seen: (0, 0),
@@ -312,6 +364,8 @@ impl Workspace {
         })
         .detach();
         ws.hwnd = crate::platform_win::hwnd(window).map(|h| h as isize);
+        // the window starts with the app's look; the last game or profile may have its own
+        ws.backdrop_dirty = true;
         ws.check_updates_if_due();
         ws.rebuild_games();
         // start-up page: last game if known
@@ -323,6 +377,12 @@ impl Workspace {
             None => ws.navigate(Page::Home, cx),
         }
         ws.start_background(cx);
+        // the window's keys (Ctrl+Z, Ctrl+F, F5, …) work from the start, not only after a click
+        window.focus(&ws.focus, cx);
+        #[cfg(debug_assertions)]
+        if let Some(scene) = crate::dev::scene() {
+            ws.apply_scene(&scene, window, cx);
+        }
         ws
     }
 
@@ -476,6 +536,8 @@ impl Workspace {
                 if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
                     j.state = state;
                 }
+                // progress also shows in menus that are open (the profile list)
+                self.needs_refresh = true;
             }
             Msg::JobFinished { id, game, profile, result } => {
                 self.storage_dirty = true;
@@ -486,7 +548,12 @@ impl Workspace {
                             j.state = JobState::Done;
                         }
                         self.apply_mods(&game, &profile, mods);
-                        self.pending_toasts.push(format!("Installed {title}"));
+                        // watched on the downloads page: offer the way back to the profile
+                        if self.current_page() == Page::Downloads {
+                            self.pending_profile_toasts.push((format!("Installed {title}"), game.clone(), profile.clone()));
+                        } else {
+                            self.pending_toasts.push(format!("Installed {title}"));
+                        }
                     }
                     Err(e) => {
                         if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
@@ -542,7 +609,7 @@ impl Workspace {
                             self.refresh_profiles();
                             self.select_profile(&profile, cx);
                         }
-                        self.pending_toasts.push(format!("Profile \"{profile}\" imported"));
+                        self.pending_profile_toasts.push((format!("{} \"{profile}\"", tr("Profile imported:")), game.clone(), profile.clone()));
                     }
                     Err(e) => self.pending_errors.push(e),
                 }
@@ -557,7 +624,7 @@ impl Workspace {
             }
             Msg::GameLaunched { game } => {
                 self.running = Some(RunningGame { game, started: Instant::now(), seen: false, hidden: false, last_check: Instant::now(), hinted: false, profile: self.profile.clone(), profile_dir: self.profile_dir(), played: Duration::ZERO, last_alive: None });
-                if self.settings.tray_while_playing {
+                if self.eff().tray_while_playing {
                     self.hide_to_tray();
                 }
                 // only in the form chosen for the profile; the overlay waits for its key
@@ -624,6 +691,20 @@ impl Workspace {
         }
         for t in std::mem::take(&mut self.pending_toasts) {
             window.push_notification(Notification::success(t), cx);
+        }
+        for (t, game, profile) in std::mem::take(&mut self.pending_profile_toasts) {
+            let ws = cx.entity();
+            window.push_notification(
+                Notification::success(t).action(move |_, _, cx| {
+                    let note = cx.entity();
+                    let (ws, game, profile) = (ws.clone(), game.clone(), profile.clone());
+                    Button::new("open-profile").primary().small().icon(IconName::Layers).label(tr("Open profile")).on_click(move |_, window, cx| {
+                        ws.update(cx, |this, cx| this.open_profile(&game, &profile, cx));
+                        note.update(cx, |n, cx| n.dismiss(window, cx));
+                    })
+                }),
+                cx,
+            );
         }
         for e in std::mem::take(&mut self.pending_errors) {
             self.show_error(e, window, cx);
@@ -716,7 +797,15 @@ impl Workspace {
     }
 
     pub fn select_game(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let Some(entry) = self.games.get(idx).cloned() else { return };
+        if self.activate_game(idx, cx) {
+            self.navigate(Page::Installed, cx);
+        }
+    }
+
+    /// Make a game (of `self.games`) the current one without leaving the page, as the
+    /// settings do when another game is picked there. Returns false for an unknown index.
+    pub fn activate_game(&mut self, idx: usize, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.games.get(idx).cloned() else { return false };
         let g = entry.game.clone();
         let same = self.game.as_ref().map(|x| x.settings_identifier == g.settings_identifier).unwrap_or(false);
         if !same {
@@ -734,7 +823,8 @@ impl Workspace {
             let p = self.game_settings.last_selected_profile.clone();
             self.profile = if self.profiles.contains(&p) { p } else { profile::DEFAULT.into() };
             self.meta = self.metas.get(&self.profile).cloned().unwrap_or_default();
-            // the profile is only known now: its Archipelago settings and proxy
+            // the profile is only known now: its settings, Archipelago settings and proxy
+            self.load_profile_settings(cx);
             self.load_ap();
             let _ = std::fs::create_dir_all(self.profile_dir());
             self.reload_mods();
@@ -744,7 +834,143 @@ impl Workspace {
             self.load_packages(&g);
             self.refresh_storage();
         }
+        true
+    }
+
+    /// A toast with an "Open profile" button.
+    pub fn pending_profile_toast(&mut self, text: String, game: String, profile: String) {
+        self.pending_profile_toasts.push((text, game, profile));
+    }
+
+    /// Go to the mods of a profile of a game (after an import or install, from Downloads).
+    pub fn open_profile(&mut self, sid: &str, profile: &str, cx: &mut Context<Self>) {
+        if !self.activate_game_sid(sid, cx) {
+            return;
+        }
+        if self.profile != profile {
+            self.refresh_profiles();
+            if self.profiles.iter().any(|p| p == profile) {
+                self.select_profile(profile, cx);
+            }
+        }
         self.navigate(Page::Installed, cx);
+    }
+
+    /// Progress of what is being downloaded and installed for a game, or for one profile of it.
+    pub fn progress_of(&self, sid: &str, profile: Option<&str>) -> Option<(f32, String)> {
+        jobs_progress(self.jobs.iter().filter(|j| j.game == sid && profile.is_none_or(|p| j.profile == p)))
+    }
+
+    /// Activate a game by its settings identifier, without leaving the page.
+    pub fn activate_game_sid(&mut self, sid: &str, cx: &mut Context<Self>) -> bool {
+        match self.games.iter().position(|g| g.game.settings_identifier == sid) {
+            Some(i) => self.activate_game(i, cx),
+            None => false,
+        }
+    }
+
+    // ------------------------------------------------------------------ layered settings
+
+    /// The settings as they apply right now: the current profile's choices, else its game's,
+    /// else the app's.
+    pub fn eff(&self) -> Effective {
+        match self.game {
+            Some(_) => Effective::of(&self.settings, Some(&self.game_settings), Some(&self.profile_overrides)),
+            None => Effective::of(&self.settings, None, None),
+        }
+    }
+
+    /// Read the current profile's own settings and follow them (look, overlay key).
+    fn load_profile_settings(&mut self, cx: &mut Context<Self>) {
+        self.profile_overrides = if self.game.is_some() { Overrides::load_profile(&self.profile_dir()) } else { Overrides::default() };
+        self.refresh_appearance(cx);
+    }
+
+    /// Value of a layered setting as seen at `level` for the current game and profile, and
+    /// the level it comes from.
+    pub fn value_at(&self, level: Level, k: Key) -> (Value, Level) {
+        let level = if self.game.is_none() { Level::App } else { level };
+        kastrel_core::settings::resolve(k, level, &self.settings, Some(&self.game_settings), Some(&self.profile_overrides))
+    }
+
+    /// Choose a layered setting for the app, the current game or the current profile.
+    pub fn set_value(&mut self, level: Level, k: Key, v: Value, cx: &mut Context<Self>) {
+        match level {
+            Level::App => {
+                self.settings.set(k, v);
+                self.save_settings();
+            }
+            Level::Game if self.game.is_some() => {
+                self.game_settings.set(k, Some(v));
+                self.save_game_settings();
+            }
+            Level::Profile if self.game.is_some() => {
+                self.profile_overrides.set(k, Some(v));
+                self.save_profile_settings();
+            }
+            _ => return,
+        }
+        self.layered_changed(k, cx);
+    }
+
+    /// Let the game or profile follow the level above again for this setting.
+    pub fn reset_value(&mut self, level: Level, k: Key, cx: &mut Context<Self>) {
+        match level {
+            Level::Game if self.game.is_some() => {
+                self.game_settings.set(k, None);
+                self.save_game_settings();
+            }
+            Level::Profile if self.game.is_some() => {
+                self.profile_overrides.set(k, None);
+                self.save_profile_settings();
+            }
+            _ => return,
+        }
+        self.layered_changed(k, cx);
+    }
+
+    /// Everything a game or profile chose itself goes back to following the level above.
+    pub fn reset_level(&mut self, level: Level, cx: &mut Context<Self>) {
+        for k in Key::ALL {
+            // the game's launch arguments are its own, not a choice over the app's
+            if !(level == Level::Game && k == Key::LaunchParameters) {
+                self.reset_value(level, k, cx);
+            }
+        }
+    }
+
+    fn layered_changed(&mut self, k: Key, cx: &mut Context<Self>) {
+        match k {
+            Key::DarkTheme | Key::Accent | Key::Transparency => self.refresh_appearance(cx),
+            Key::CompanionForm => self.register_overlay_key(),
+            Key::OverlayHotkey => self.overlay_key_changed(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub fn save_profile_settings(&mut self) {
+        if let Err(e) = self.profile_overrides.save_profile(&self.profile_dir()) {
+            self.error(Error::new(tr("Could not save the profile's settings"), e.to_string()));
+        }
+    }
+
+    /// Rebuild the colours when the theme, accent or transparency that applies changed
+    /// (another game or profile, or a new choice); the window's backdrop follows on the next frame.
+    pub fn refresh_appearance(&mut self, cx: &mut Context<Self>) {
+        let e = self.eff();
+        let look = (e.dark_theme, e.accent.clone(), e.transparency);
+        if look == self.look {
+            return;
+        }
+        if look.0 != self.look.0 || look.2 != self.look.2 {
+            self.backdrop_dirty = true;
+        }
+        self.pal = Palette::new(look.0, &look.1, look.2);
+        theme::apply(&self.pal, cx);
+        self.look = look;
+        self.needs_refresh = true;
+        cx.notify();
     }
 
     fn load_packages(&mut self, g: &Arc<Game>) {
@@ -817,12 +1043,14 @@ impl Workspace {
         self.metas = self.profiles.iter().map(|p| (p.clone(), profile::load_meta(&dir.join(p)))).collect();
         self.playtimes = self.profiles.iter().map(|p| (p.clone(), profile::playtime(&dir.join(p)))).collect();
         self.meta = self.metas.get(&self.profile).cloned().unwrap_or_default();
+        self.profile_overrides = Overrides::load_profile(&self.profile_dir());
         self.load_ap();
     }
 
     pub fn select_profile(&mut self, name: &str, cx: &mut Context<Self>) {
         self.profile = name.to_string();
         self.meta = self.metas.get(name).cloned().unwrap_or_default();
+        self.load_profile_settings(cx);
         self.load_ap();
         self.hero_scroll.set_offset(point(px(0.), px(0.)));
         self.game_settings.last_selected_profile = name.to_string();
@@ -975,7 +1203,7 @@ impl Workspace {
         let eco = self.eco.clone();
         let profile = self.profile.clone();
         let tx = self.tx.clone();
-        let ignore_cache = self.settings.ignore_cache;
+        let ignore_cache = self.eff().ignore_cache;
         let game_dir = self.game_dir();
         self.worker.run(move || {
             let cancel = AtomicBool::new(false);
@@ -1210,6 +1438,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open the settings for the app, or for the current game or profile.
+    pub fn open_settings(&mut self, level: Level, cx: &mut Context<Self>) {
+        self.set.scope = if self.game.is_none() { Level::App } else { level };
+        self.set.category = crate::pages::settings::Category::Overview;
+        self.set.picker_open = false;
+        self.navigate(Page::Settings, cx);
+    }
+
+    /// Open the settings of a game from the sidebar, without leaving for its mod list first.
+    pub fn open_game_settings(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if self.activate_game_sid(sid, cx) {
+            self.open_settings(Level::Game, cx);
+        }
+    }
+
     fn on_page_enter(&mut self, page: &Page) {
         match page {
             Page::Configs => self.cfg.refresh(&self.profile_dir()),
@@ -1271,7 +1514,8 @@ impl Workspace {
         let platform = self.platform.clone();
         let via = if platform == "steam" { " via Steam" } else { "" };
         let steam = self.installed.steam_dir.clone();
-        let extra = self.game_settings.launch_parameters.clone();
+        // the profile's own launch arguments, else the game's
+        let extra = self.eff().launch_parameters;
         let tx = self.tx.clone();
         let g2 = game.clone();
         // companions of the Archipelago setup (queued on the same worker, so in place before the start)
@@ -1313,7 +1557,7 @@ impl Workspace {
 
     fn hide_to_tray(&mut self) {
         if let Some(h) = self.hwnd {
-            let (r, g, b) = theme::accent_color(&self.settings.accent);
+            let (r, g, b) = theme::accent_color(&self.look.1);
             self.tray = Tray::new(tr("Kastrel is waiting for the game to close"), (r, g, b));
             if self.tray.is_some() {
                 crate::platform_win::hide(h as _);
@@ -1336,7 +1580,7 @@ impl Workspace {
             return;
         }
         r.last_check = Instant::now();
-        let pids = kastrel_core::launch::running_game_pids(&r.game, &mut self.sys);
+        let pids = (self.game_pids)(&r.game, &mut self.sys);
         if !pids.is_empty() {
             r.seen = true;
             // time played: what passed since the last look, written down once a minute
@@ -1398,7 +1642,7 @@ impl Workspace {
         let game = match &self.running {
             Some(r) => {
                 let g = r.game.clone();
-                crate::platform_win::main_window_of(&kastrel_core::launch::running_game_pids(&g, &mut self.sys))
+                crate::platform_win::main_window_of(&(self.game_pids)(&g, &mut self.sys))
             }
             None => crate::platform_win::foreground().filter(|f| crate::platform_win::pid_of(*f) != std::process::id()),
         };
@@ -1434,46 +1678,6 @@ impl Workspace {
 
 impl Workspace {
     fn render_titlebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.pal;
-        let page = self.current_page();
-        let mut crumbs: Vec<(SharedString, Option<Page>)> = vec![];
-        match (&self.game, page.is_game_page()) {
-            (Some(g), true) => {
-                crumbs.push((tr("Games").into(), Some(Page::Home)));
-                crumbs.push((g.display_name.clone().into(), Some(Page::Installed)));
-                crumbs.push((self.profile.clone().into(), None));
-                if let Page::ConfigEdit(_) = &page {
-                    crumbs.push((tr("Config editor").into(), Some(Page::Configs)));
-                }
-                crumbs.push((page.title().into(), None));
-            }
-            _ => crumbs.push((page.title().into(), None)),
-        }
-        let n = crumbs.len();
-        let bc = div().flex().items_center().gap_1().children(crumbs.into_iter().enumerate().map(|(i, (label, target))| {
-            let last = i + 1 == n;
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .when(i > 0, |d| d.child(icon(IconName::ChevronRight).size_3p5().text_color(p.dim)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("crumb-{i}")))
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(6.))
-                        .text_sm()
-                        .text_color(if last { p.text } else { p.muted })
-                        .when(last, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .when_some(target.filter(|_| !last), |d, t| {
-                            d.cursor_pointer().hover(|s| s.bg(p.surface_hover).text_color(p.text)).on_click(cx.listener(move |this, _, _, cx| {
-                                this.navigate(t.clone(), cx);
-                            }))
-                        })
-                        .child(label),
-                )
-        }));
         let nav_btn = |id: &'static str, ic: IconName, enabled: bool| {
             Button::new(id).icon(ic).ghost().small().disabled(!enabled)
         };
@@ -1497,8 +1701,6 @@ impl Workspace {
                         )
                         .child(nav_btn("back", IconName::ArrowLeft, self.history.can_back()).tooltip(tr("Back (Alt+Left)")).on_click(cx.listener(|this, _, _, cx| this.back(cx))))
                         .child(nav_btn("fwd", IconName::ArrowRight, self.history.can_forward()).tooltip(tr("Forward (Alt+Right)")).on_click(cx.listener(|this, _, _, cx| this.forward(cx))))
-                        .child(div().w_2())
-                        .child(bc),
                 ),
         )
     }
@@ -1583,8 +1785,7 @@ impl Workspace {
         let tip: SharedString = label.to_string().into();
         let current = self.current_page();
         let active = current == page || (page == Page::Configs && matches!(current, Page::ConfigEdit(_)));
-        div()
-            .id(id)
+        pressable(id)
             .flex()
             .items_center()
             .gap_3()
@@ -1600,7 +1801,10 @@ impl Workspace {
             .when_some(badge, |d, b| d.child(div().text_xs().text_color(p.dim).opacity(text_op).child(b)))
             .when(s > 0.5, |d| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.game.is_none() && page != Page::Settings && page != Page::Help {
+                if page == Page::Settings {
+                    // the main settings button shows the settings of the whole app
+                    this.open_settings(Level::App, cx);
+                } else if this.game.is_none() && page != Page::Help {
                     this.navigate(Page::Home, cx);
                 } else {
                     this.navigate(page.clone(), cx);
@@ -1612,11 +1816,17 @@ impl Workspace {
         let p = self.pal;
         let e = self.games[idx].clone();
         let g = e.game.clone();
-        let selected = self.game.as_ref().map(|x| x.settings_identifier == g.settings_identifier).unwrap_or(false) && self.current_page().is_game_page();
+        let page = self.current_page();
+        let in_settings = page == Page::Settings && self.set.scope != Level::App;
+        let selected = self.game.as_ref().map(|x| x.settings_identifier == g.settings_identifier).unwrap_or(false) && (page.is_game_page() || in_settings);
         let running = self.running.as_ref().map(|r| r.game.settings_identifier == g.settings_identifier).unwrap_or(false);
         let cover = g.icon_cdn_url().and_then(|u| self.images.get(&u));
         let fav = self.settings.favourite_games.contains(&g.settings_identifier);
-        let subtitle = if running {
+        // downloads and installs for this game: a line and a thin bar under its name
+        let busy = self.progress_of(&g.settings_identifier, None);
+        let subtitle = if let Some((_, line)) = &busy {
+            line.clone()
+        } else if running {
             tr("Running").to_string()
         } else if selected {
             format!("{} · {}", self.profile, plural(self.mods.len(), "mod"))
@@ -1631,19 +1841,30 @@ impl Workspace {
         let s = self.sidebar_progress();
         let text_op = (1. - 2. * s).clamp(0., 1.);
         let tip: SharedString = g.display_name.clone().into();
+        // the row: the game itself is the button, its gear and play buttons sit beside it (no
+        // button inside a button); the right-click menu belongs to the whole row
         div()
-            .id(SharedString::from(format!("game-{sid}")))
+            .id(SharedString::from(format!("game-row-{sid}")))
             .group("game-row")
+            .flex()
+            .items_center()
+            .pr_2()
+            .rounded(px(10.))
+            .when(selected, |d| d.bg(p.surface_active))
+            .when(!selected, |d| d.hover(|s| s.bg(p.surface_hover)))
+            .child(
+        pressable(SharedString::from(format!("game-{sid}")))
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap_3()
             .p_1p5()
-            .pr_2()
             .rounded(px(10.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(p.surface_active))
-            .when(!selected, |d| d.hover(|s| s.bg(p.surface_hover)))
+            .accessibility_label(g.display_name.clone())
             .when(s > 0.5, |d| d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_game(idx, cx)))
             .child(
                 div()
                     .size(px(40.))
@@ -1652,7 +1873,9 @@ impl Workspace {
                     .bg(p.surface_active)
                     .flex_shrink_0()
                     .when_some(cover, |d, path| d.child(img(path).size_full().rounded(px(8.)).object_fit(ObjectFit::Cover)))
-                    .when(running, |d| d.border_2().border_color(p.accent)),
+                    .when(running, |d| d.border_2().border_color(p.accent))
+                    // also seen in the icon rail, where the text is hidden
+                    .when_some(busy.as_ref().map(|b| b.0), |d, pct| d.relative().child(div().absolute().left_0().right_0().bottom_0().h(px(4.)).bg(hsla(0., 0., 0., 0.55)).child(div().h_full().w(relative((pct / 100.).clamp(0.02, 1.))).bg(p.accent)))),
             )
             .child(
                 div()
@@ -1670,7 +1893,9 @@ impl Workspace {
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(g.display_name.clone()))
                             .when(fav, |d| d.child(icon(IconName::Star).size_3().text_color(p.warning))),
                     )
-                    .child(div().text_xs().text_color(if running { p.accent } else { p.dim }).truncate().child(subtitle)),
+                    .child(div().text_xs().text_color(if running || busy.is_some() { p.accent } else { p.dim }).truncate().child(subtitle))
+                    .when_some(busy.as_ref().map(|b| b.0), |d, pct| d.child(div().mt_1().h(px(3.)).w_full().rounded_full().bg(p.surface_active).child(div().h_full().rounded_full().w(relative((pct / 100.).clamp(0.02, 1.))).bg(p.accent)))),
+            )
             )
             .child(
                 div()
@@ -1680,8 +1905,26 @@ impl Workspace {
                     .group_hover("game-row", |s| s.visible())
                     .when(s > 0.01, |d| d.hidden())
                     .child(
-                        div()
-                            .id(SharedString::from(format!("play-{sid}")))
+                        pressable(SharedString::from(format!("gear-{sid}")))
+                            .size(px(26.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(p.surface_active)
+                            .hover(|s| s.bg(p.surface_hover).text_color(p.text))
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("Settings of this game")).build(window, cx))
+                            .child(icon(IconName::Settings).size_3p5())
+                            .on_click(cx.listener({
+                                let sid = sid.clone();
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_game_settings(&sid, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        pressable(SharedString::from(format!("play-{sid}")))
                             .size(px(26.))
                             .rounded_full()
                             .flex()
@@ -1700,7 +1943,6 @@ impl Workspace {
                             })),
                     ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.select_game(idx, cx)))
             .context_menu(move |menu, _, _| {
                 let w1 = ws.clone();
                 let w2 = ws.clone();
@@ -1737,11 +1979,8 @@ impl Workspace {
                         cx.notify();
                     })
                 }))
-                .item(PopupMenuItem::new(tr("Game settings")).on_click(move |_, _, cx| {
-                    w4.update(cx, |this, cx| {
-                        this.select_game_sid(&s4, cx);
-                        this.navigate(Page::GameSettings, cx);
-                    })
+                .item(PopupMenuItem::new(tr("Game settings")).icon(IconName::Settings).on_click(move |_, _, cx| {
+                    w4.update(cx, |this, cx| this.open_game_settings(&s4, cx))
                 }))
                 .item(PopupMenuItem::new(tr("Hide from sidebar")).on_click(move |_, _, cx| {
                     w5.update(cx, |this, cx| {
@@ -1759,6 +1998,149 @@ impl Workspace {
             })
     }
 
+    // ------------------------------------------------------------------ sidebar search
+
+    /// Indices of the sidebar's games that match the games search (all without one).
+    pub fn visible_games(&self, cx: &App) -> Vec<usize> {
+        let q = if self.games_search_open { self.games_search.read(cx).value().to_string() } else { String::new() };
+        let keys = thunderstore::search_keys(&q);
+        (0..self.games.len())
+            .filter(|i| {
+                let g = &self.games[*i].game;
+                let hay = format!("{} {}", g.display_name, g.settings_identifier).to_lowercase();
+                keys.iter().all(|k| hay.contains(k.as_str()))
+            })
+            .collect()
+    }
+
+    /// Open-out progress of the games search: 0 = only its icon, 1 = the whole field.
+    fn games_search_progress(&self) -> f32 {
+        let target = if self.games_search_open { 1. } else { 0. };
+        match self.games_search_anim {
+            None => target,
+            Some((from, start)) => {
+                let x = (start.elapsed().as_secs_f32() / SEARCH_ANIM_SECS).min(1.);
+                from + (target - from) * (1. - (1. - x).powi(3))
+            }
+        }
+    }
+
+    pub fn open_games_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // in the icon rail there is no room for the field: bring the sidebar out first
+        if self.settings.sidebar_collapsed {
+            self.toggle_sidebar(cx);
+        }
+        if !self.games_search_open {
+            let from = self.games_search_progress();
+            self.games_search_open = true;
+            self.games_search_anim = Some((from, Instant::now()));
+        }
+        self.games_search.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn close_games_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.games_search_open {
+            return;
+        }
+        let from = self.games_search_progress();
+        self.games_search_open = false;
+        self.games_search_anim = Some((from, Instant::now()));
+        self.games_search.update(cx, |s, cx| s.set_value("", window, cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The row above the games: their count, the search that opens out of its icon, and "+".
+    fn render_games_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.pal;
+        if let Some((_, start)) = self.games_search_anim {
+            if start.elapsed().as_secs_f32() >= SEARCH_ANIM_SECS {
+                self.games_search_anim = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
+        let s = self.sidebar_progress();
+        let rail = s > 0.5;
+        let text_op = (1. - 2. * s).clamp(0., 1.);
+        let t = self.games_search_progress();
+        let small_btn = |id: &'static str, ic: IconName| {
+            pressable(id)
+                .size(px(22.))
+                .flex_shrink_0()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(p.muted)
+                .hover(|s| s.bg(p.surface_hover).text_color(p.text))
+                .child(icon(ic).size_3p5())
+        };
+        let add = small_btn("add-game", IconName::Plus).tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("Add a game")).build(window, cx)).on_click(cx.listener(|this, _, _, cx| {
+            this.show_all_games = true;
+            this.navigate(Page::Home, cx)
+        }));
+        let search_btn = small_btn("search-games", IconName::Search)
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("Search games")).build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.open_games_search(window, cx)));
+        if rail {
+            return div().pb_2().flex().flex_col().items_center().gap_1().child(search_btn).child(add).into_any_element();
+        }
+        // the field grows out of the icon's place to the left, over the count
+        let field_w = (SIDEBAR_W - (SIDEBAR_W - SIDEBAR_RAIL) * s - 32. - 22. - 8.).max(22.);
+        let w = 22. + (field_w - 22.) * t;
+        let field = div()
+            .absolute()
+            .right_0()
+            .top(px(-5.))
+            .w(px(w))
+            .h(px(32.))
+            .opacity(t.clamp(0., 1.))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.close_games_search(window, cx);
+                }
+            }))
+            .child(
+                gpui_kit::component::input::Input::new(&self.games_search)
+                    .small()
+                    .prefix(icon(IconName::Search).size_3p5().text_color(p.dim))
+                    .suffix(
+                        pressable("close-games-search")
+                            .cursor_pointer()
+                            .text_color(p.dim)
+                            .hover(|s| s.text_color(p.text))
+                            .child(icon(IconName::Close).size_3p5())
+                            .on_click(cx.listener(|this, _, window, cx| this.close_games_search(window, cx))),
+                    ),
+            );
+        div()
+            .px_4()
+            .pb_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .child(section_label(&p, format!("{} {}", self.games.len(), tr("installed games"))).whitespace_nowrap().opacity(text_op * (1. - 2. * t).clamp(0., 1.)))
+                    .when(t < 0.02, |d| d.child(div().absolute().right_0().top_0().child(search_btn)))
+                    .when(t >= 0.02, |d| d.child(field)),
+            )
+            .child(add)
+            .into_any_element()
+    }
+
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.pal;
         if let Some((_, start)) = self.sidebar_anim {
@@ -1770,9 +2152,34 @@ impl Workspace {
         }
         let s = self.sidebar_progress();
         let text_op = (1. - 2. * s).clamp(0., 1.);
-        let rail = s > 0.5;
         let active_jobs = self.jobs.iter().filter(|j| j.active()).count();
-        let rows: Vec<AnyElement> = (0..self.games.len()).map(|i| self.game_row(i, cx).into_any_element()).collect();
+        let visible = self.visible_games(cx);
+        let searching = self.games_search_open && !self.games_search.read(cx).value().trim().is_empty();
+        let mut rows: Vec<AnyElement> = visible.iter().map(|i| self.game_row(*i, cx).into_any_element()).collect();
+        if rows.is_empty() && searching {
+            rows.push(
+                div()
+                    .px_3()
+                    .py_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(p.dim)
+                    .opacity(text_op)
+                    .child(tr("No games match your search."))
+                    .child(
+                        Button::new("search-all-games").xsmall().ghost().icon(IconName::Search).label(tr("Search all supported games")).on_click(cx.listener(|this, _, window, cx| {
+                            let q = this.games_search.read(cx).value().to_string();
+                            this.home_search.update(cx, |s, cx| s.set_value(q, window, cx));
+                            this.close_games_search(window, cx);
+                            this.navigate(Page::Home, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let header = self.render_games_header(window, cx);
         div()
             .w(px(SIDEBAR_W - (SIDEBAR_W - SIDEBAR_RAIL) * s))
             .flex_shrink_0()
@@ -1825,33 +2232,7 @@ impl Workspace {
                     .child(self.nav_item("nav-dl", IconName::Download, "Downloads", Page::Downloads, (active_jobs > 0).then(|| active_jobs.to_string()), cx)),
             )
             .child(div().mx_4().my_3().h(px(1.)).bg(p.border))
-            .child(
-                div()
-                    .px_4()
-                    .pb_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .when(rail, |d| d.justify_center())
-                    .when(!rail, |d| d.child(section_label(&p, format!("{} {}", self.games.len(), tr("installed games"))).whitespace_nowrap().opacity(text_op)))
-                    .child(
-                        div()
-                            .id("add-game")
-                            .size(px(22.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(p.muted)
-                            .hover(|s| s.bg(p.surface_hover).text_color(p.text))
-                            .child(icon(IconName::Plus).size_3p5())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_all_games = true;
-                                this.navigate(Page::Home, cx)
-                            })),
-                    ),
-            )
+            .child(header)
             .child(div().id("games-scroll").flex_1().overflow_y_scroll().px_2().child(div().flex().flex_col().gap_0p5().children(rows)))
             .child(
                 div()
@@ -1895,17 +2276,22 @@ impl Workspace {
             .border_color(p.border)
             .text_xs()
             .text_color(p.dim)
+            // a long status (an error, say) is cut short; what is on the right always stays in view
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
                     .when(sync.running || sync.loading_local, |d| d.child(gpui_kit::component::spinner::Spinner::new().xsmall()))
                     .when(sync.error.is_some(), |d| d.text_color(p.warning))
-                    .child(status),
+                    .child(div().min_w_0().truncate().child(status)),
             )
             .child(
                 div()
+                    .flex_shrink_0()
+                    .pl_4()
                     .flex()
                     .items_center()
                     .gap_3()
@@ -1939,7 +2325,15 @@ impl Render for Workspace {
         if gpui_kit::component::ActiveTheme::theme(&**cx).button_primary != self.pal.accent {
             theme::apply(&self.pal, cx);
         }
-        if self.needs_refresh || !self.offered_r2 || !self.pending_errors.is_empty() || !self.pending_toasts.is_empty() || self.set.exported_code.is_some() || self.set.import_pending.is_some() || self.set.local_import_pending.is_some() {
+        // another game or profile with its own theme or transparency
+        if std::mem::take(&mut self.backdrop_dirty) {
+            let (dark, _, transparent) = self.look.clone();
+            // after the frame, like the first backdrop the window got at start
+            window.on_next_frame(move |w, _| {
+                crate::platform_win::apply_backdrop(w, if transparent { crate::platform_win::Backdrop::Acrylic } else { crate::platform_win::Backdrop::Mica }, dark)
+            });
+        }
+        if self.needs_refresh || !self.offered_r2 || !self.pending_errors.is_empty() || !self.pending_toasts.is_empty() || !self.pending_profile_toasts.is_empty() || self.set.exported_code.is_some() || self.set.import_pending.is_some() || self.set.local_import_pending.is_some() {
             cx.defer_in(window, |this, window, cx| this.flush_ui(window, cx));
         }
         let p = self.pal;
@@ -1955,7 +2349,6 @@ impl Render for Workspace {
             Page::Downloads => self.render_downloads(window, cx).into_any_element(),
             Page::Settings => self.render_settings(window, cx).into_any_element(),
             Page::Help => self.render_help(window, cx).into_any_element(),
-            Page::GameSettings => self.render_game_settings(window, cx).into_any_element(),
         };
         let detail = self.render_mod_detail(cx);
         div()
@@ -1972,7 +2365,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::do_redo))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.forward(cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.navigate(Page::Settings, cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(Level::App, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 if let Some(g) = this.game.clone() {
@@ -2011,7 +2404,8 @@ impl Workspace {
             Page::Configs => self.cfg.search.update(cx, |s, cx| s.focus(window, cx)),
             Page::Settings => self.set.search.update(cx, |s, cx| s.focus(window, cx)),
             Page::Home => self.home_search.update(cx, |s, cx| s.focus(window, cx)),
-            _ => {}
+            // pages without a search of their own search the games in the sidebar
+            _ => self.open_games_search(window, cx),
         }
     }
 
@@ -2040,3 +2434,7 @@ impl Workspace {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/workspace.rs"]
+mod tests;

@@ -60,8 +60,13 @@ pub struct ApCheck {
 }
 
 fn run_check(address: &str, slot: &str, password: &str) -> Result<CheckOutcome, Error> {
+    run_check_with(address, slot, password, client::fetch_room)
+}
+
+/// [`run_check`] with the room page read by `fetch_room`.
+fn run_check_with(address: &str, slot: &str, password: &str, fetch_room: fn(&str) -> Result<client::RoomLink, Error>) -> Result<CheckOutcome, Error> {
     if client::parse_room_link(address).is_some() {
-        let room = client::fetch_room(address)?;
+        let room = fetch_room(address)?;
         if room.port == 0 {
             return Err(Error::new("The room is not running", "The room page reports no port. Open the room page once to start the room."));
         }
@@ -309,7 +314,8 @@ impl Workspace {
         let pal = self.pal;
         // pictures for the games of the multiworld
         let game_art = crate::companion::GameArt::from(&self.eco, &self.paths);
-        let (transparent, dark) = (self.settings.transparency, self.settings.dark_theme);
+        let look = self.eff();
+        let (transparent, dark) = (look.transparency, look.dark_theme);
         let title = format!("{} · {}", game.display_name, self.profile);
         let mut opts = TitleBar::window_options();
         opts.window_background = WindowBackgroundAppearance::MicaBackdrop;
@@ -337,9 +343,12 @@ fn field_label(p: &Palette, text: &'static str) -> Div {
     div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(text)
 }
 
-fn choice(id: &'static str, p: &Palette, selected: bool, ic: IconName, title: &'static str, body: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
+/// One of two choices as a card: a radio button with a title and a line about it.
+fn choice(id: &'static str, p: &Palette, selected: bool, ic: IconName, title: &'static str, body: &'static str) -> gpui_kit::base::Button {
+    pressable(id)
+        .role(gpui_kit::Role::RadioButton)
+        .selected(selected)
+        .items_stretch()
         .flex_1()
         .min_w_0()
         .p_3()
@@ -706,30 +715,23 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
 /// are offered on Windows only. Elsewhere the companion opens as a window.
 pub const OVERLAY_AVAILABLE: bool = cfg!(windows);
 
-/// Where a new overlay key goes: the app's default, or the current game's own.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum KeyScope {
-    App,
-    Game,
-}
-
 impl Workspace {
-    /// How the companion shows up while the current game is played: the game's own setting,
-    /// else the app's.
+    /// How the companion shows up while the current game is played: the profile's setting,
+    /// else the game's, else the app's.
     pub fn companion_form(&self) -> CompanionForm {
-        let form = CompanionForm::from_name(self.game_settings.companion_form.as_deref().unwrap_or(&self.settings.companion_form));
+        let form = CompanionForm::from_name(&self.eff().companion_form);
         // the overlay exists on Windows only; elsewhere the window takes its place
         if form == CompanionForm::Overlay && !OVERLAY_AVAILABLE { CompanionForm::Window } else { form }
     }
 
-    /// The key that calls up the overlay for the current game.
+    /// The key that calls up the overlay for the current game and profile.
     pub fn overlay_hotkey(&self) -> String {
-        self.game_settings.overlay_hotkey.clone().unwrap_or_else(|| self.settings.overlay.hotkey.clone())
+        self.eff().overlay_hotkey
     }
 
     /// Whether DeathLink deaths are noted in the corner of the current game.
     pub fn deathlink_notes(&self) -> bool {
-        self.game_settings.deathlink_notes.unwrap_or(self.settings.deathlink_notes)
+        self.eff().deathlink_notes
     }
 
     /// Hold the overlay key while the current profile is an Archipelago profile that uses
@@ -751,24 +753,15 @@ impl Workspace {
         }
     }
 
-    /// A new key combination for the app or for the current game.
-    pub fn set_overlay_key(&mut self, scope: KeyScope, text: String, cx: &mut Context<Self>) {
+    /// A new key combination for the app, the current game or the current profile.
+    pub fn set_overlay_key(&mut self, level: kastrel_core::settings::Level, text: String, cx: &mut Context<Self>) {
         if crate::platform_win::parse_hotkey(&text).is_none() {
             self.overlay_key_error = Some(format!("{} {text}", tr("Not a key combination:")));
             cx.notify();
             return;
         }
-        match scope {
-            KeyScope::App => {
-                self.settings.overlay.hotkey = text;
-                self.save_settings();
-            }
-            KeyScope::Game => {
-                self.game_settings.overlay_hotkey = Some(text);
-                self.save_game_settings();
-            }
-        }
-        self.overlay_key_changed(cx);
+        // takes the key and shows it on the overlay
+        self.set_value(level, kastrel_core::settings::Key::OverlayHotkey, kastrel_core::settings::Value::Text(text), cx);
     }
 
     /// The key to use changed: take it, and show it on the overlay.
@@ -791,7 +784,7 @@ impl Workspace {
         let games = match &self.running {
             Some(r) => {
                 let game = r.game.clone();
-                Some(kastrel_core::launch::running_game_pids(&game, &mut self.sys)).filter(|pids| !pids.is_empty())
+                Some((self.game_pids)(&game, &mut self.sys)).filter(|pids| !pids.is_empty())
             }
             None => None,
         };
@@ -840,9 +833,10 @@ impl Workspace {
         if self.overlay_key.is_none() || self.proxy.is_none() {
             return true;
         }
-        let Some(game) = crate::platform_win::main_window_of(pids) else { return false };
+        let desk = crate::companion::desk();
+        let Some(game) = (desk.main_window_of)(pids) else { return false };
         // wait until the player looks at the game
-        if crate::platform_win::foreground() != Some(game) {
+        if (desk.foreground)() != Some(game) {
             return false;
         }
         let Some((handle, view)) = self.ensure_overlay(cx) else { return true };
@@ -884,3 +878,7 @@ impl Workspace {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+#[path = "tests/archipelago.rs"]
+mod tests;

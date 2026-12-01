@@ -191,3 +191,7 @@ pub fn is_unlinked(m: &InstalledMod, list: &PackageList) -> bool {
         Some(p) => p.version(&m.version.to_string()).is_none(),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/deps.rs"]
+mod tests;

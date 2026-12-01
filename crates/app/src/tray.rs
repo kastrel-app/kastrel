@@ -21,6 +21,9 @@ pub fn icon_rgba(size: u32, accent: (u8, u8, u8)) -> Vec<u8> {
 
 impl Tray {
     pub fn new(tooltip: &str, accent: (u8, u8, u8)) -> Option<Self> {
+        if kastrel_core::sandbox::active() {
+            return None;
+        }
         let menu = Menu::new();
         let show = MenuItem::new(tr("Open Kastrel"), true, None);
         let quit = MenuItem::new(tr("Quit"), true, None);

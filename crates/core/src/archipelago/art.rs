@@ -39,8 +39,15 @@ pub fn pick_app(key: &str, results: &[(u64, String)]) -> Option<u64> {
 
 /// Ask the Steam store for a game by name. `Ok(None)`: the store has no game of that name.
 pub fn steam_search(name: &str) -> Result<Option<u64>> {
+    steam_search_at(STORE, name)
+}
+
+const STORE: &str = "https://store.steampowered.com";
+
+/// [`steam_search`] at the store `base`.
+pub(crate) fn steam_search_at(base: &str, name: &str) -> Result<Option<u64>> {
     let v: Value = crate::thunderstore::agent()
-        .get("https://store.steampowered.com/api/storesearch/")
+        .get(&format!("{base}/api/storesearch/"))
         .query("term", name)
         .query("l", "english")
         .query("cc", "US")
@@ -89,8 +96,13 @@ pub fn header_url(app_id: u64) -> String {
 /// addresses that cannot be built from the id, so this is asked where [`header_url`] or
 /// [`capsule_url`] lead nowhere. `Ok(None)`: the store shows no such pictures.
 pub fn steam_pictures(app_id: u64) -> Result<Option<(String, String)>> {
+    steam_pictures_at(STORE, app_id)
+}
+
+/// [`steam_pictures`] at the store `base`.
+pub(crate) fn steam_pictures_at(base: &str, app_id: u64) -> Result<Option<(String, String)>> {
     let v: Value = crate::thunderstore::agent()
-        .get("https://store.steampowered.com/api/appdetails")
+        .get(&format!("{base}/api/appdetails"))
         .query("appids", &app_id.to_string())
         .query("filters", "basic")
         .timeout(Duration::from_secs(12))
@@ -163,54 +175,5 @@ pub fn avatar_url(name: &str, slot: Option<i64>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn store_pictures_are_read_without_their_cache_stamp() {
-        let v: Value = serde_json::from_str(r#"{"7":{"success":true,"data":{"header_image":"https://x.test/a/header.jpg?t=1","capsule_image":"https://x.test/a/capsule_231x87.jpg?t=1"}}}"#).unwrap();
-        assert_eq!(pictures_of(&v, 7), Some(("https://x.test/a/header.jpg".to_string(), "https://x.test/a/capsule_231x87.jpg".to_string())));
-        assert_eq!(pictures_of(&v, 8), None);
-        assert_eq!(pictures_of(&serde_json::from_str(r#"{"7":{"success":false}}"#).unwrap(), 7), None);
-    }
-
-    #[test]
-    fn a_face_belongs_to_a_name_without_naming_it() {
-        assert_eq!(avatar_url("Mag", None), avatar_url(" mag ", None));
-        assert_eq!(avatar_url("Mag", Some(3)), avatar_url("Mag", Some(3)));
-        assert_ne!(avatar_url("Mag", Some(3)), avatar_url("Tim", Some(3)));
-        assert!(!avatar_url("Secret Name", Some(2)).to_lowercase().contains("secret"));
-        assert_eq!(avatar_url("", Some(1)), "https://api.dicebear.com/9.x/pixel-art/png?seed=cbf29ce484222325&size=128&backgroundColor=fb923c&backgroundType=solid");
-    }
-
-    #[test]
-    fn players_of_a_room_look_different() {
-        let looks: HashSet<(&str, u32)> = (1..=44).map(|s| face_look("x", Some(s))).collect();
-        assert_eq!(looks.len(), 44);
-        for s in 1..44 {
-            let (a, b) = (face_look("x", Some(s)), face_look("x", Some(s + 1)));
-            assert!(a.0 != b.0 && a.1 != b.1, "slots {s} and {} look alike", s + 1);
-        }
-        assert_eq!(avatar_color("x", Some(5)), face_look("y", Some(5)).1);
-    }
-
-    #[test]
-    fn keys_ignore_punctuation() {
-        assert_eq!(game_key("R.E.P.O."), game_key("R.E.P.O"));
-        assert_eq!(game_key("Monster Hunter: World"), game_key("Monster Hunter World"));
-    }
-
-    #[test]
-    fn only_the_same_game_is_picked() {
-        let r = |v: &[(u64, &str)]| -> Vec<(u64, String)> { v.iter().map(|(i, n)| (*i, n.to_string())).collect() };
-        assert_eq!(pick_app(&game_key("Factorio"), &r(&[(1, "Factorio: Space Age"), (2, "Factorio")])), Some(2));
-        assert_eq!(pick_app(&game_key("Sekiro: Shadows Die Twice"), &r(&[(3, "Sekiro™: Shadows Die Twice - GOTY Edition")])), Some(3));
-        assert_eq!(pick_app(&game_key("Resident Evil 4 Remake"), &r(&[(5, "Resident Evil 4"), (6, "Resident Evil 4 (2005)")])), Some(5));
-        // another game of the series is not this game
-        assert_eq!(pick_app(&game_key("Ratchet & Clank 2"), &r(&[(7, "Ratchet & Clank: Rift Apart")])), None);
-        assert_eq!(pick_app(&game_key("Twilight Princess"), &r(&[(8, "Princess Maker 2")])), None);
-        // very short names need an exact match
-        assert_eq!(pick_app(&game_key("FTL"), &r(&[(9, "FTL: Faster Than Light")])), None);
-    }
-}
+#[path = "../tests/archipelago_art.rs"]
+mod tests;

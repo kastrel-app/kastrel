@@ -3,7 +3,6 @@ use crate::theme::Palette;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::*;
-use gpui_kit::prelude::FluentBuilder as _;
 
 pub fn icon(name: IconName) -> Icon {
     Icon::new(name)
@@ -108,4 +107,12 @@ pub fn ago(t: chrono::DateTime<chrono::Utc>) -> String {
 #[track_caller]
 pub fn vbar<H: gpui_kit::component::scroll::ScrollbarHandle + Clone>(handle: &H) -> gpui_kit::component::scroll::Scrollbar {
     gpui_kit::component::scroll::Scrollbar::vertical(handle).mode(gpui_kit::component::scroll::ScrollbarMode::Always)
+}
+
+/// A clickable area that is a real button: announced as one, reachable with Tab, pressed with
+/// Enter or Space. It starts out laid out like a plain `div` (gpui-kit's button centres its
+/// content in a flex row with tight lines), so a card, row, tile or tab can become one without
+/// anything moving.
+pub fn pressable(id: impl Into<ElementId>) -> gpui_kit::base::Button {
+    gpui_kit::base::Button::new(id).block().items_stretch().justify_start().line_height(phi())
 }

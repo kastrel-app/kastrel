@@ -97,6 +97,13 @@ pub fn troubleshooting(
 
 /// Delete everything in the game dir (after a sanity check) and ask Steam to verify files.
 pub fn reset_installation(game: &Game, game_dir: &Path, appid: &str) -> Result<()> {
+    clear_game_dir(game, game_dir)?;
+    fsutil::open_url(&format!("steam://validate/{appid}"));
+    Ok(())
+}
+
+/// The deleting half of [`reset_installation`].
+pub(crate) fn clear_game_dir(game: &Game, game_dir: &Path) -> Result<()> {
     if !game.exe_names.iter().any(|e| game_dir.join(e).exists()) {
         return Err(Error::new("Failed to reset the installation", "The folder does not look like the game folder.")
             .with_solution("Check the game folder in the settings."));
@@ -108,7 +115,6 @@ pub fn reset_installation(game: &Game, game_dir: &Path, appid: &str) -> Result<(
             std::fs::remove_file(&c)?;
         }
     }
-    fsutil::open_url(&format!("steam://validate/{appid}"));
     Ok(())
 }
 
@@ -171,6 +177,16 @@ pub fn storage_usage(mod_root: &Path) -> StorageUsage {
 /// Move a mod root to a new location (rename if possible, otherwise copy + delete).
 /// `progress(copied_bytes, total_bytes)`.
 pub fn move_mod_root(from: &Path, to: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
+    move_mod_root_with(from, to, progress, &|a, b| std::fs::rename(a, b))
+}
+
+/// [`move_mod_root`] with the rename step given (it fails across drives, then files are copied).
+pub(crate) fn move_mod_root_with(
+    from: &Path,
+    to: &Path,
+    progress: &dyn Fn(u64, u64),
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
     if !from.exists() {
         std::fs::create_dir_all(to)?;
         return Ok(());
@@ -190,7 +206,7 @@ pub fn move_mod_root(from: &Path, to: &Path, progress: &dyn Fn(u64, u64)) -> Res
             }
         }
     };
-    if std::fs::rename(from, to).is_ok() {
+    if rename(from, to).is_ok() {
         cleanup_parent(from);
         return Ok(());
     }
@@ -213,23 +229,5 @@ pub fn move_mod_root(from: &Path, to: &Path, progress: &dyn Fn(u64, u64)) -> Res
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn move_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let from = tmp.path().join("Kastrel").join("Game");
-        std::fs::create_dir_all(from.join("profiles/Default/BepInEx/plugins/x")).unwrap();
-        std::fs::write(from.join("profiles/Default/mods.yml"), "[]").unwrap();
-        let to = tmp.path().join("other").join("Game");
-        move_mod_root(&from, &to, &|_, _| {}).unwrap();
-        assert!(to.join("profiles/Default/mods.yml").exists());
-        assert!(to.join("profiles/Default/BepInEx/plugins/x").is_dir());
-        assert!(!from.exists());
-        assert!(!tmp.path().join("Kastrel").exists());
-        // target not empty -> error
-        std::fs::create_dir_all(&from).unwrap();
-        std::fs::write(from.join("a"), "1").unwrap();
-        assert!(move_mod_root(&from, &to, &|_, _| {}).is_err());
-    }
-}
+#[path = "tests/misc.rs"]
+mod tests;

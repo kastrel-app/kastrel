@@ -262,10 +262,15 @@ impl Ecosystem {
 pub fn merge(bundled: &Value, latest: &Value) -> Value {
     let mut out = bundled.clone();
     for key in ["communities", "games", "packageInstallers"] {
-        if let (Some(b), Some(l)) = (out.get_mut(key).and_then(|v| v.as_object_mut()), latest.get(key).and_then(|v| v.as_object())) {
-            for (k, v) in l {
-                b.insert(k.clone(), v.clone());
+        let Some(l) = latest.get(key).and_then(|v| v.as_object()) else { continue };
+        match out.get_mut(key).and_then(|v| v.as_object_mut()) {
+            Some(b) => {
+                for (k, v) in l {
+                    b.insert(k.clone(), v.clone());
+                }
             }
+            // nothing bundled under this key: take the latest one as it is
+            None => out[key] = Value::Object(l.clone()),
         }
     }
     let mut loaders: Vec<Value> = bundled.get("modloaderPackages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -322,13 +327,18 @@ pub enum UpdateResult {
 
 /// Fetch the latest schema from Thunderstore and cache the merged result.
 pub fn update(cache_file: &Path) -> Result<UpdateResult> {
+    update_from(cache_file, SCHEMA_URL)
+}
+
+/// [`update`] from the schema at `url`.
+pub(crate) fn update_from(cache_file: &Path, url: &str) -> Result<UpdateResult> {
     let last_modified = std::fs::read_to_string(cache_file)
         .ok()
         .and_then(|t| serde_json::from_str::<Cached>(&t).ok())
         .filter(|c| c.version == crate::APP_VERSION)
         .and_then(|c| c.last_modified);
     let agent = crate::thunderstore::agent();
-    let mut req = agent.get(SCHEMA_URL).timeout(std::time::Duration::from_secs(10));
+    let mut req = agent.get(url).timeout(std::time::Duration::from_secs(10));
     if let Some(lm) = &last_modified {
         req = req.set("If-Modified-Since", lm);
     }
@@ -353,15 +363,5 @@ pub fn update(cache_file: &Path) -> Result<UpdateResult> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bundled_parses() {
-        let e = Ecosystem::bundled();
-        assert!(e.games.len() > 300);
-        let lc = e.games.iter().find(|g| g.internal_folder_name == "LethalCompany").unwrap();
-        assert_eq!(lc.package_loader, "bepinex");
-        assert_eq!(lc.community(), "lethal-company");
-        assert!(e.is_modloader(lc, "BepInEx-BepInExPack"));
-    }
-}
+#[path = "tests/ecosystem.rs"]
+mod tests;

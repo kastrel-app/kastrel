@@ -27,6 +27,9 @@ pub fn bind(cx: &mut App) {
 pub struct Editor {
     pub path: PathBuf,
     pub original: String,
+    /// The text the structured view edits: the file as opened (or saved), or the raw text it
+    /// was switched back from. Only the settings changed against it are written into it.
+    pub text: String,
     pub sections: Vec<Section>,
     pub raw: Entity<EditorState>,
     pub inputs: HashMap<(usize, usize), Entity<InputState>>,
@@ -93,6 +96,19 @@ impl Workspace {
             }
         })
         .detach();
+        let inputs = Self::entry_inputs(&sections, window, cx);
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter settings…")));
+        cx.subscribe(&filter, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify()
+            }
+        })
+        .detach();
+        self.cfg.editor = Some(Editor { path, original: text.clone(), text, sections, raw, inputs, raw_mode: !is_cfg, collapsed: vec![], dirty: false, filter });
+    }
+
+    /// A text field for every setting typed in as text, writing back into the editor's sections.
+    fn entry_inputs(sections: &[Section], window: &mut Window, cx: &mut Context<Self>) -> HashMap<(usize, usize), Entity<InputState>> {
         let mut inputs = HashMap::new();
         for (si, s) in sections.iter().enumerate() {
             for (ei, e) in s.entries.iter().enumerate() {
@@ -115,22 +131,64 @@ impl Workspace {
                 }
             }
         }
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter settings…")));
-        cx.subscribe(&filter, |_, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify()
+        inputs
+    }
+
+    /// The structured view's settings written into the text it edits: every setting whose value
+    /// differs from that text is rewritten, everything else is kept as it is.
+    fn editor_text(ed: &Editor) -> String {
+        let base = cfg::parse(&ed.text);
+        let mut secs = ed.sections.clone();
+        for s in &mut secs {
+            let b = base.iter().find(|b| b.name == s.name);
+            for e in &mut s.entries {
+                e.original = b.and_then(|b| b.entries.iter().find(|x| x.name == e.name)).map(|x| x.value.clone()).unwrap_or_default();
             }
-        })
-        .detach();
-        self.cfg.editor = Some(Editor { path, original: text, sections, raw, inputs, raw_mode: !is_cfg, collapsed: vec![], dirty: false, filter });
+        }
+        cfg::patch_text(&ed.text, &secs)
+    }
+
+    /// Switches between the structured editor and the raw text, carrying the edits over.
+    fn set_raw_mode(&mut self, to_raw: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ed) = &mut self.cfg.editor else { return };
+        if to_raw && !ed.raw_mode {
+            let t = Self::editor_text(ed);
+            ed.raw.update(cx, |s, cx| s.set_value(t, window, cx));
+        } else if !to_raw && ed.raw_mode {
+            // the structured view edits the raw text from now on; "unsaved" still means "not
+            // in the file"
+            let t = ed.raw.read(cx).value().to_string();
+            let saved = cfg::parse(&ed.original);
+            let mut secs = cfg::parse(&t);
+            for s in &mut secs {
+                if let Some(b) = saved.iter().find(|b| b.name == s.name) {
+                    for e in &mut s.entries {
+                        if let Some(be) = b.entries.iter().find(|x| x.name == e.name) {
+                            e.original = be.value.clone();
+                        }
+                    }
+                }
+            }
+            let inputs = Self::entry_inputs(&secs, window, cx);
+            if let Some(ed) = &mut self.cfg.editor {
+                ed.text = t;
+                ed.sections = secs;
+                ed.inputs = inputs;
+            }
+        }
+        if let Some(ed) = &mut self.cfg.editor {
+            ed.raw_mode = to_raw;
+        }
+        cx.notify()
     }
 
     fn save_config(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = &mut self.cfg.editor else { return };
-        let text = if ed.raw_mode { ed.raw.read(cx).value().to_string() } else { cfg::patch_text(&ed.original, &ed.sections) };
+        let text = if ed.raw_mode { ed.raw.read(cx).value().to_string() } else { Self::editor_text(ed) };
         match std::fs::write(&ed.path, &text) {
             Ok(()) => {
                 ed.original = text.clone();
+                ed.text = text.clone();
                 for s in &mut ed.sections {
                     for e in &mut s.entries {
                         e.original = e.value.clone();
@@ -186,8 +244,7 @@ impl Workspace {
                 let p2 = f.path.clone();
                 let ws2 = ws.clone();
                 let modified = f.modified.map(|m| chrono::DateTime::<chrono::Local>::from(m).format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default();
-                div()
-                    .id(("cfg", i))
+                pressable(("cfg", i))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -271,7 +328,7 @@ impl Workspace {
             )
             .child(div().px_6().pb_2().child(banner(&p, p.info, IconName::Info).child(tr("Configuration files are generated after launching the game, with the mod installed, at least once."))))
             .child(
-                div().id("cfg-list").track_scroll(&self.hero_scroll).on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify())).flex_1().min_h_0().overflow_y_scroll().px_6().pb_6().child(if rows.is_empty() {
+                div().id("cfg-list").track_scroll(&self.hero_scroll).on_scroll(cx.listener(|_, _, _, cx| cx.notify())).flex_1().min_h_0().overflow_y_scroll().px_6().pb_6().child(if rows.is_empty() {
                     empty_state(&p, IconName::FileCog, tr("No config files yet"), tr("Start the game modded once so mods can create their configuration files.")).into_any_element()
                 } else {
                     div().flex().flex_col().gap_1p5().children(rows).into_any_element()
@@ -352,8 +409,7 @@ impl Workspace {
                                                 let on = cur.contains(&o);
                                                 let cur2 = cur.clone();
                                                 let ws = ws.clone();
-                                                div()
-                                                    .id(("ms", si * 1_000_000 + ei * 1000 + oi))
+                                                pressable(("ms", si * 1_000_000 + ei * 1000 + oi))
                                                     .px_2()
                                                     .py_0p5()
                                                     .rounded(px(6.))
@@ -416,8 +472,7 @@ impl Workspace {
                     card(&p)
                         .overflow_hidden()
                         .child(
-                            div()
-                                .id(("sec", si))
+                            pressable(("sec", si))
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -469,33 +524,7 @@ impl Workspace {
                                 .selected_index(if raw_mode { 1 } else { 0 })
                                 .child(Tab::new().label("Editor"))
                                 .child(Tab::new().label(tr("Raw text")))
-                                .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                    let to_raw = *ix == 1;
-                                    let mut reopen = None;
-                                    if let Some(ed) = &mut this.cfg.editor {
-                                        if to_raw && !ed.raw_mode {
-                                            let t = cfg::patch_text(&ed.original, &ed.sections);
-                                            ed.raw.update(cx, |s, cx| s.set_value(t, window, cx));
-                                        } else if !to_raw && ed.raw_mode {
-                                            reopen = Some(ed.raw.read(cx).value().to_string());
-                                        }
-                                        ed.raw_mode = to_raw;
-                                    }
-                                    if let (Some(t), Some(ed)) = (reopen, &mut this.cfg.editor) {
-                                        let orig = ed.original.clone();
-                                        let mut secs = cfg::parse(&t);
-                                        let base = cfg::parse(&orig);
-                                        for (s, b) in secs.iter_mut().zip(base.iter()) {
-                                            for e in &mut s.entries {
-                                                if let Some(be) = b.entries.iter().find(|x| x.name == e.name) {
-                                                    e.original = be.value.clone();
-                                                }
-                                            }
-                                        }
-                                        ed.sections = secs;
-                                    }
-                                    cx.notify()
-                                })),
+                                .on_click(cx.listener(|this, ix: &usize, window, cx| this.set_raw_mode(*ix == 1, window, cx))),
                         )
                     })
                     .when(!raw_mode, |d| {
@@ -517,3 +546,7 @@ impl Workspace {
             )
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/configs.rs"]
+mod tests;

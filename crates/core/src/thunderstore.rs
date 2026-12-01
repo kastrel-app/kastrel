@@ -20,6 +20,10 @@ const BUNDLED_EXCLUSIONS: &[&str] = &[
 ];
 
 pub fn agent() -> ureq::Agent {
+    if crate::sandbox::active() {
+        // only this machine resolves: every other request fails at once without leaving it
+        return ureq::AgentBuilder::new().resolver(crate::sandbox::resolve).build();
+    }
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT
         .get_or_init(|| {
@@ -38,8 +42,13 @@ static PREFERRED_CDN: RwLock<Option<usize>> = RwLock::new(None);
 
 /// Probe CDNs in order and pick the first healthy one.
 pub fn check_cdn() -> Result<String> {
+    check_cdn_with(&|host| format!("https://{host}/healthz?disableCache={}", chrono::Utc::now().timestamp_millis()))
+}
+
+/// [`check_cdn`] with the health-check address of each CDN host given by `health_url`.
+pub(crate) fn check_cdn_with(health_url: &dyn Fn(&str) -> String) -> Result<String> {
     for (i, host) in CDNS.iter().enumerate() {
-        let url = format!("https://{host}/healthz?disableCache={}", chrono::Utc::now().timestamp_millis());
+        let url = health_url(host);
         let ok = agent()
             .get(&url)
             .timeout(Duration::from_secs(5))
@@ -72,14 +81,21 @@ pub fn toggle_cdn() -> &'static str {
 }
 
 pub fn cdn_label() -> String {
-    match *PREFERRED_CDN.read().unwrap() {
-        None | Some(0) => format!("Main CDN ({})", preferred_cdn().unwrap_or(CDNS[0])),
+    // read once: asking `preferred_cdn` again while the guard is held would take the lock twice
+    let current = *PREFERRED_CDN.read().unwrap();
+    match current {
+        None | Some(0) => format!("Main CDN ({})", CDNS[current.unwrap_or(0)]),
         Some(i) => format!("Mirror #{i} ({})", CDNS[i]),
     }
 }
 
 pub fn add_cdn_param(url: &str) -> String {
-    let Some(host) = preferred_cdn() else { return url.to_string() };
+    add_cdn_param_for(url, preferred_cdn())
+}
+
+/// [`add_cdn_param`] for the CDN `cdn` (none: the address stays as it is).
+pub(crate) fn add_cdn_param_for(url: &str, cdn: Option<&str>) -> String {
+    let Some(host) = cdn else { return url.to_string() };
     match url::Url::parse(url) {
         Ok(mut u) => {
             let pairs: Vec<(String, String)> =
@@ -99,7 +115,12 @@ pub fn add_cdn_param(url: &str) -> String {
 }
 
 pub fn replace_cdn_host(url: &str) -> String {
-    let Some(host) = preferred_cdn() else { return url.to_string() };
+    replace_cdn_host_for(url, preferred_cdn())
+}
+
+/// [`replace_cdn_host`] for the CDN `cdn` (none: the address stays as it is).
+pub(crate) fn replace_cdn_host_for(url: &str, cdn: Option<&str>) -> String {
+    let Some(host) = cdn else { return url.to_string() };
     match url::Url::parse(url) {
         Ok(mut u) => {
             let _ = u.set_host(Some(host));
@@ -210,11 +231,6 @@ pub fn default_download_url(owner: &str, name: &str, version: &str) -> String {
     format!("https://thunderstore.io/package/download/{owner}/{name}/{version}/")
 }
 
-impl Package {
-    #[allow(dead_code)]
-    fn _noop(&self) {}
-}
-
 /// In-memory package list for one community.
 #[derive(Debug, Default)]
 pub struct PackageList {
@@ -316,7 +332,12 @@ pub fn exclusions() -> HashSet<String> {
 }
 
 pub fn refresh_exclusions() {
-    if let Ok(resp) = agent().get(EXCLUSIONS_URL).timeout(Duration::from_secs(20)).call() {
+    refresh_exclusions_from(EXCLUSIONS_URL)
+}
+
+/// [`refresh_exclusions`] from the list at `url`.
+pub(crate) fn refresh_exclusions_from(url: &str) {
+    if let Ok(resp) = agent().get(url).timeout(Duration::from_secs(20)).call() {
         if let Ok(text) = resp.into_string() {
             let set: HashSet<String> =
                 text.split('\n').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
@@ -398,9 +419,22 @@ pub fn sync(
     force: bool,
     progress: &dyn Fn(SyncProgress),
 ) -> Result<Option<PackageList>> {
+    sync_with(db_dir, community_key, package_index_url, force, progress, preferred_cdn(), crate::sandbox::retry_wait(Duration::from_secs(1)))
+}
+
+/// [`sync`] through the CDN `cdn`; `wait` is the pause unit between retries (index: 2x, chunks: 5x).
+pub(crate) fn sync_with(
+    db_dir: &Path,
+    community_key: &str,
+    package_index_url: &str,
+    force: bool,
+    progress: &dyn Fn(SyncProgress),
+    cdn: Option<&str>,
+    wait: Duration,
+) -> Result<Option<PackageList>> {
     progress(SyncProgress::CheckingIndex);
-    let index_url = add_cdn_param(package_index_url);
-    let raw = retry(5, Duration::from_secs(2), || fetch_gz(&index_url))?;
+    let index_url = add_cdn_param_for(package_index_url, cdn);
+    let raw = retry(5, wait * 2, || fetch_gz(&index_url))?;
     let hash = sha256_hex(&raw);
     let chunks: Vec<String> = serde_json::from_slice(&gunzip(&raw)?)
         .map_err(|e| Error::new("Failed to read mod list index", e.to_string()))?;
@@ -420,8 +454,8 @@ pub fn sync(
     let total = chunks.len();
     for (i, chunk) in chunks.iter().enumerate() {
         progress(SyncProgress::Loading { done: i, total });
-        let url = replace_cdn_host(chunk);
-        let bytes = retry(3, Duration::from_secs(5), || fetch_gz(&url).and_then(|r| gunzip(&r))).map_err(|e| {
+        let url = replace_cdn_host_for(chunk, cdn);
+        let bytes = retry(3, wait * 5, || fetch_gz(&url).and_then(|r| gunzip(&r))).map_err(|e| {
             Error::new(
                 "Failed to fully refresh the online mod list. Some mod versions might be unavailable.",
                 format!("Only {i} out of {total} parts of the list were updated successfully. {}", e.message),
@@ -450,7 +484,12 @@ pub fn sync(
 // ---------------------------------------------------------------- README / CHANGELOG
 
 pub fn fetch_markdown(owner: &str, name: &str, version: &str, kind: &str) -> Result<String> {
-    let url = format!("https://thunderstore.io/api/cyberstorm/package/{owner}/{name}/v/{version}/{kind}/");
+    fetch_markdown_from("https://thunderstore.io", owner, name, version, kind)
+}
+
+/// [`fetch_markdown`] from the Thunderstore site at `base`.
+pub(crate) fn fetch_markdown_from(base: &str, owner: &str, name: &str, version: &str, kind: &str) -> Result<String> {
+    let url = format!("{base}/api/cyberstorm/package/{owner}/{name}/v/{version}/{kind}/");
     let v: serde_json::Value = agent()
         .get(&url)
         .timeout(Duration::from_secs(20))
@@ -562,3 +601,7 @@ pub fn apply_filter(list: &PackageList, f: &OnlineFilter) -> Vec<Arc<Package>> {
     }
     v
 }
+
+#[cfg(test)]
+#[path = "tests/thunderstore.rs"]
+mod tests;

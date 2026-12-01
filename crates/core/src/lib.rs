@@ -21,11 +21,15 @@ pub mod misc;
 pub mod paths;
 pub mod profile;
 pub mod protocol;
+pub mod sandbox;
 pub mod settings;
 pub mod thunderstore;
 pub mod update;
 pub mod version;
 pub mod yaml;
+
+#[cfg(test)]
+pub(crate) mod tests;
 
 pub use error::{Error, Result};
 

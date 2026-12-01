@@ -377,6 +377,11 @@ impl Hotkey {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
         let (mods, vk) = parse_hotkey(combo).ok_or_else(|| format!("unknown key combination: {combo}"))?;
         let (tx, presses) = std::sync::mpsc::channel();
+        if kastrel_core::sandbox::active() {
+            // tests: the key is taken without asking Windows, so nothing on the machine changes
+            let _ = (mods, vk, tx);
+            return Ok(Hotkey { thread: 0, presses });
+        }
         let (ready_tx, ready) = std::sync::mpsc::channel::<Result<u32, ()>>();
         std::thread::Builder::new()
             .name("kastrel-hotkey".into())
@@ -450,15 +455,5 @@ fn key_code(k: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn key_combinations_are_read() {
-        assert_eq!(parse_hotkey("Shift+F2"), Some((4, 0x71)));
-        assert_eq!(parse_hotkey("ctrl + shift + o"), Some((2 | 4, 'O' as u32)));
-        assert_eq!(parse_hotkey("Alt+Pos1"), Some((1, 0x24)));
-        assert_eq!(parse_hotkey("Shift+"), None);
-        assert_eq!(parse_hotkey("Shift+F25"), None);
-    }
-}
+#[path = "tests/platform_win.rs"]
+mod tests;

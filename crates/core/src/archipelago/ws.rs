@@ -93,6 +93,10 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
 impl Client {
     /// Connect, trying TLS first (archipelago.gg) and plain text second (most self-hosted rooms).
     pub fn connect(host: &str, port: u16) -> Result<Self> {
+        // the sandbox only lets rooms on this machine through, before a name is even looked up
+        if crate::sandbox::active() && !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+            return Err(crate::sandbox::refused("A room on the internet"));
+        }
         let addr = (host, port)
             .to_socket_addrs()
             .map_err(|e| net_err("The address could not be resolved", e))?
@@ -335,3 +339,7 @@ impl Client {
         self.closed = true;
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/archipelago_ws.rs"]
+mod tests;

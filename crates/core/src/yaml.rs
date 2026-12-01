@@ -130,6 +130,11 @@ fn scalar_str(s: &str, level: usize) -> String {
         return "''".into();
     }
     if s.contains('\n') {
+        let body = s.trim_end_matches('\n');
+        if body.is_empty() {
+            // only line breaks: a literal block would read back as empty text
+            return serde_json::to_string(s).unwrap_or_default();
+        }
         // literal block, keep newlines exactly
         let mut out = String::from("|");
         if !s.ends_with('\n') {
@@ -140,7 +145,7 @@ fn scalar_str(s: &str, level: usize) -> String {
         if s.starts_with(' ') {
             out.push('2');
         }
-        for line in s.trim_end_matches('\n').split('\n') {
+        for line in body.split('\n') {
             out.push('\n');
             if !line.is_empty() {
                 for _ in 0..level.max(2) {
@@ -148,6 +153,11 @@ fn scalar_str(s: &str, level: usize) -> String {
                 }
                 out.push_str(line);
             }
+        }
+        // "keep" chomping (`|+`) reads the trailing line breaks back from empty lines; the last
+        // one is the line break that ends the value
+        for _ in 1..(s.len() - body.len()) {
+            out.push('\n');
         }
         return out;
     }
@@ -169,25 +179,5 @@ fn scalar_str(s: &str, level: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn roundtrip() {
-        let v = json!([{"manifestVersion": 1, "name": "a-b", "gameVersion": "0", "loaders": [],
-            "dependencies": ["x-y-1.0.0"], "versionNumber": {"major": 1, "minor": 0, "patch": 9},
-            "description": "Fix: thing's # weird", "enabled": true}]);
-        let s = to_string(&v);
-        assert!(s.contains("  gameVersion: '0'\n"));
-        assert!(s.contains("  dependencies:\n    - x-y-1.0.0\n"));
-        assert!(s.contains("  versionNumber:\n    major: 1\n"));
-        let back = parse(&s).unwrap();
-        assert_eq!(back, v);
-    }
-    #[test]
-    fn multiline() {
-        let v = json!({"d": "line1\nline2", "e": "  lead"});
-        let back = parse(&to_string(&v)).unwrap();
-        assert_eq!(back, v);
-    }
-}
+#[path = "tests/yaml.rs"]
+mod tests;

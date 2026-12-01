@@ -18,19 +18,20 @@ impl Workspace {
             .iter()
             .rev()
             .map(|j| {
-                let (line, pct, color) = match &j.state {
-                    JobState::Queued => (tr("Waiting…").to_string(), 0.0, p.muted),
-                    JobState::Downloading { name, pct, total, extracting } => (
-                        format!("{name} · {} {:.0}% · {}", if *extracting { tr("Extracting") } else { tr("Downloading") }, pct, kastrel_core::fsutil::human_size(*total)),
-                        *pct * 0.8,
-                        p.accent,
-                    ),
-                    JobState::Installing { i, n, name } => (format!("{} {name} ({}/{n})", tr("Installing"), (i + 1).min(*n)), 80.0 + 20.0 * (*i as f32 / (*n).max(1) as f32), p.accent),
-                    JobState::Done => (tr("Download complete").to_string(), 100.0, p.accent),
-                    JobState::Failed(e) => (format!("{}: {}. {}", tr("Failed"), e.title, e.message), 100.0, p.danger),
+                let pct = j.state.progress();
+                let (line, color) = match &j.state {
+                    JobState::Queued => (tr("Waiting…").to_string(), p.muted),
+                    JobState::Downloading { name, pct, total, extracting } => {
+                        (format!("{name} · {} {:.0}% · {}", if *extracting { tr("Extracting") } else { tr("Downloading") }, pct, kastrel_core::fsutil::human_size(*total)), p.accent)
+                    }
+                    JobState::Installing { i, n, name } => (format!("{} {name} ({}/{n})", tr("Installing"), (i + 1).min(*n)), p.accent),
+                    JobState::Done => (tr("Download complete").to_string(), p.accent),
+                    JobState::Failed(e) => (format!("{}: {}. {}", tr("Failed"), e.title, e.message), p.danger),
                 };
                 let id = j.id;
                 let failed = matches!(j.state, JobState::Failed(_));
+                let done = matches!(j.state, JobState::Done);
+                let (game, profile) = (j.game.clone(), j.profile.clone());
                 card(&p)
                     .p_4()
                     .flex()
@@ -55,6 +56,10 @@ impl Workspace {
                                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(j.title.clone()))
                                     .child(div().text_xs().text_color(p.dim).child(format!("{} · profile {} · {}", plural(j.combos.len(), "package"), j.profile, j.game))),
                             )
+                            // back to where the mods went
+                            .when(done, |d| {
+                                d.child(Button::new(("open", id)).small().primary().icon(IconName::Layers).label(tr("Open profile")).on_click(cx.listener(move |this, _, _, cx| this.open_profile(&game, &profile, cx))))
+                            })
                             .when(failed, |d| {
                                 d.child(Button::new(("retry", id)).small().ghost().icon(IconName::RotateCw).label(tr("Retry")).on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(j) = this.jobs.iter().find(|j| j.id == id) {

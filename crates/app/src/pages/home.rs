@@ -15,24 +15,64 @@ impl Workspace {
     pub fn render_home(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.pal;
         let q = self.home_search.read(cx).value().to_string();
+        // the search narrows your games too, not only the list of all supported games
         let cards: Vec<AnyElement> = (0..self.games.len())
+            .filter(|i| q.trim().is_empty() || self.games[*i].game.matches(q.trim()))
             .map(|i| {
                 let e = self.games[i].clone();
                 let g = e.game.clone();
                 let cover = g.icon_cdn_url().and_then(|u| self.images.get(&u));
                 let sid = g.settings_identifier.clone();
                 let sid2 = sid.clone();
-                div()
-                    .id(SharedString::from(format!("card-{sid}")))
-                    .group("card")
+                // the card is the button that opens the game; the buttons shown while the pointer
+                // is over it lie on top of it as siblings (no button inside a button)
+                let quick = div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(168.))
+                    .h(px(224.))
+                    .rounded(px(14.))
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .p_3()
+                    .gap_2()
+                    .bg(hsla(0., 0., 0., 0.55))
+                    .invisible()
+                    .group_hover("card", |s| s.visible())
+                    .child(Button::new(SharedString::from(format!("hp-{sid}"))).primary().small().icon(IconName::Play).label(tr("Play modded")).on_click(cx.listener({
+                        let sid = sid.clone();
+                        move |this, _, _, cx| {
+                            // the card lies under these buttons: it must not open the game as well
+                            cx.stop_propagation();
+                            this.select_game_sid(&sid, cx);
+                            this.launch(Mode::Modded, cx)
+                        }
+                    })))
+                    .child(Button::new(SharedString::from(format!("hm-{sid}"))).small().icon(IconName::Package).label(tr("Manage mods")).on_click(cx.listener({
+                        let sid = sid.clone();
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.select_game_sid(&sid, cx)
+                        }
+                    })))
+                    .child(Button::new(SharedString::from(format!("hs-{sid}"))).small().icon(IconName::Settings).label(tr("Settings")).on_click(cx.listener({
+                        let sid = sid.clone();
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_game_settings(&sid, cx)
+                        }
+                    })));
+                let card = pressable(SharedString::from(format!("card-{sid}")))
                     .w(px(168.))
                     .flex()
                     .flex_col()
                     .gap_2()
                     .cursor_pointer()
+                    .accessibility_label(g.display_name.clone())
                     .child(
                         div()
-                            .relative()
                             .w(px(168.))
                             .h(px(224.))
                             .rounded(px(14.))
@@ -40,35 +80,7 @@ impl Workspace {
                             .bg(p.surface_active)
                             .border_1()
                             .border_color(p.border)
-                            .when_some(cover, |d, path| d.child(img(path).size_full().rounded(px(14.)).object_fit(ObjectFit::Cover)))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_end()
-                                    .p_3()
-                                    .gap_2()
-                                    .bg(hsla(0., 0., 0., 0.55))
-                                    .invisible()
-                                    .group_hover("card", |s| s.visible())
-                                    .child(Button::new(SharedString::from(format!("hp-{sid}"))).primary().small().icon(IconName::Play).label(tr("Play modded")).on_click(cx.listener({
-                                        let sid = sid.clone();
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.select_game_sid(&sid, cx);
-                                            this.launch(Mode::Modded, cx)
-                                        }
-                                    })))
-                                    .child(Button::new(SharedString::from(format!("hm-{sid}"))).small().icon(IconName::Package).label(tr("Manage mods")).on_click(cx.listener({
-                                        let sid = sid.clone();
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.select_game_sid(&sid, cx)
-                                        }
-                                    }))),
-                            ),
+                            .when_some(cover, |d, path| d.child(img(path).size_full().rounded(px(14.)).object_fit(ObjectFit::Cover))),
                     )
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(g.display_name.clone()))
                     .child(div().text_xs().text_color(p.dim).child(if e.detected {
@@ -76,8 +88,8 @@ impl Workspace {
                     } else {
                         tr("Added manually").into()
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_game_sid(&sid2, cx)))
-                    .into_any_element()
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_game_sid(&sid2, cx)));
+                div().relative().group("card").w(px(168.)).child(card).child(quick).into_any_element()
             })
             .collect();
 

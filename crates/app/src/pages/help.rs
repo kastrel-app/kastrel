@@ -61,7 +61,7 @@ impl Workspace {
                     .child(item(tr("A red box appears when I try to start the game"), vec![tr("There is usually a suggestion at the bottom of the message. It may resolve the issue.").into()]))
                     .child(item(tr("I'm taken to the Steam store page"), vec![tr("You need a legal copy of the game. You can purchase it from the store page.").into()]))
                     .child(item(tr("A text window appears and closes immediately"), vec![
-                        tr("Try Reset installation in the Game settings tab.").into(),
+                        tr("Try Reset installation in the game's settings (the gear at the top right of its header).").into(),
                         tr("If it persists, fully exit Steam and start modded with Steam closed.").into(),
                     ]))
                     .child(section_label(&p, tr("Mods not appearing")))

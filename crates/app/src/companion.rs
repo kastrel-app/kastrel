@@ -26,7 +26,11 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 
 mod overlay;
+mod tree;
 pub use overlay::OverlayChanged;
+pub(crate) use overlay::{area_in, desk};
+#[cfg(test)]
+pub(crate) use overlay::{use_desk, Desk};
 
 const LOG_LINES: usize = 300;
 /// Rows of a group in "My world" before the rest is folded away.
@@ -37,7 +41,7 @@ const RADIUS: f32 = 16.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
 
 /// What the detail pop-up shows.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 enum Detail {
     /// One of the own game's items, by name.
     Item(String),
@@ -50,11 +54,13 @@ enum Detail {
     Chat,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
     Overview,
     Items,
     World,
+    /// Who unlocks which of the own items, and who waits on the own world.
+    Tree,
 }
 
 /// Pictures of the multiworld's games: cover art from Thunderstore where it knows the game,
@@ -78,6 +84,9 @@ struct Art {
     prx: Receiver<(u64, Option<(String, String)>)>,
     /// Slots of the room's players by name: a player's face follows their slot.
     slots: HashMap<String, i64>,
+    /// Asks the Steam store for a game by name, and where a game keeps its pictures.
+    search: fn(&str) -> kastrel_core::Result<Option<u64>>,
+    look_up: fn(u64) -> kastrel_core::Result<Option<(String, String)>>,
 }
 
 impl Art {
@@ -88,7 +97,7 @@ impl Art {
         let (ptx, prx) = channel();
         let pictures_file = file.with_file_name("steam-pictures.json");
         let pictures = art::load_pictures(&pictures_file).into_iter().map(|(id, p)| (id, Some(p))).collect();
-        Self { images: Images::new(image_cache), covers, ids, pending: HashSet::new(), file, tx, rx, pictures, asked: HashSet::new(), pictures_file, ptx, prx, slots: HashMap::new() }
+        Self { images: Images::new(image_cache), covers, ids, pending: HashSet::new(), file, tx, rx, pictures, asked: HashSet::new(), pictures_file, ptx, prx, slots: HashMap::new(), search: art::steam_search, look_up: art::steam_pictures }
     }
 
     fn steam_id(&mut self, game: &str) -> Option<u64> {
@@ -100,10 +109,10 @@ impl Art {
             return (*id != 0).then_some(*id);
         }
         if self.pending.insert(key.clone()) {
-            let (tx, name) = (self.tx.clone(), game.to_string());
+            let (tx, name, search) = (self.tx.clone(), game.to_string(), self.search);
             std::thread::spawn(move || {
                 // an unreachable store is not an answer: ask again next time
-                if let Ok(found) = art::steam_search(&name) {
+                if let Ok(found) = search(&name) {
                     let _ = tx.send((key, found));
                 }
             });
@@ -145,10 +154,10 @@ impl Art {
         let url = if small { art::capsule_url(id) } else { art::header_url(id) };
         if self.images.failed(&url) {
             if self.asked.insert(id) {
-                let tx = self.ptx.clone();
+                let (tx, look_up) = (self.ptx.clone(), self.look_up);
                 std::thread::spawn(move || {
                     // an unreachable store is not an answer: ask again next time
-                    if let Ok(found) = art::steam_pictures(id) {
+                    if let Ok(found) = look_up(id) {
                         let _ = tx.send((id, found));
                     }
                 });
@@ -200,6 +209,10 @@ pub struct Companion {
     /// "My world": also list small stuff and traps, and locations already done.
     world_everything: bool,
     world_done: bool,
+    /// The skill tree: which way round, branches shown in full, small stuff in "who waits on me".
+    tree_side: tree::TreeSide,
+    tree_open: HashSet<String>,
+    tree_everything: bool,
     /// Groups in "My world" that are shown in full.
     expanded: HashSet<String>,
     chat: Entity<InputState>,
@@ -222,6 +235,8 @@ pub struct Companion {
     /// Takes the keys of the window (Esc).
     focus: FocusHandle,
     detail_scroll: ScrollHandle,
+    /// The lines of the skill tree, drawn (and moving) by a view of their own.
+    tree_edges: Entity<tree::EdgeLayer>,
 }
 
 /// What a companion window needs to know about games beyond their names.
@@ -357,6 +372,11 @@ fn glass(p: &Palette) -> Div {
     div().rounded(px(RADIUS)).bg(p.surface).border_1().border_color(p.border)
 }
 
+/// A card that opens something when clicked (a real control, see [`pressable`]).
+fn glass_button(p: &Palette, id: impl Into<ElementId>) -> gpui_kit::base::Button {
+    pressable(id).rounded(px(RADIUS)).bg(p.surface).border_1().border_color(p.border)
+}
+
 /// A small rounded label.
 fn pill(text: impl Into<SharedString>, color: Hsla) -> Div {
     div().flex_shrink_0().h(px(22.)).px_2p5().rounded_full().bg(color.opacity(0.16)).text_color(color).text_xs().font_weight(FontWeight::SEMIBOLD).flex().items_center().child(text.into())
@@ -460,6 +480,9 @@ impl Companion {
             only_mine: false,
             world_everything: false,
             world_done: false,
+            tree_side: Default::default(),
+            tree_open: HashSet::new(),
+            tree_everything: false,
             expanded: HashSet::new(),
             chat,
             search,
@@ -475,6 +498,7 @@ impl Companion {
             overlay: None,
             focus: cx.focus_handle(),
             detail_scroll: ScrollHandle::new(),
+            tree_edges: cx.new(|_| tree::EdgeLayer::new()),
         }
     }
 
@@ -683,8 +707,7 @@ impl Companion {
                                     .flex_shrink_0()
                             .when(!players.is_empty(), |d| {
                                 d.child(
-                                    div()
-                                        .id("hero-players")
+                                    pressable("hero-players")
                                         .flex_shrink_0()
                                         .h(px(30.))
                                         .pl_1()
@@ -767,8 +790,9 @@ impl Companion {
     fn nav_item(&self, id: &'static str, tab: Tab, ic: IconName, label: &'static str, badge: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.pal;
         let active = self.tab == tab;
-        div()
-            .id(id)
+        pressable(id)
+            .role(Role::Tab)
+            .selected(active)
             .relative()
             .flex_1()
             .h(px(54.))
@@ -808,8 +832,7 @@ impl Companion {
             format!("{} {}", tr("For"), other)
         };
         let place = if h.entrance.is_empty() { h.location.clone() } else { format!("{} ({})", h.location, h.entrance) };
-        glass(&p)
-            .id(id)
+        glass_button(&p, id)
             .p_3p5()
             .flex()
             .items_center()
@@ -839,8 +862,7 @@ impl Companion {
     fn world_row(&self, id: (&'static str, usize), w: &WorldItem, asked: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.pal;
         let place = w.location_id;
-        div()
-            .id(id)
+        pressable(id)
             .h(px(52.))
             .px_2()
             .rounded(px(12.))
@@ -866,10 +888,10 @@ impl Companion {
             .into_any_element()
     }
 
-    fn stat(&self, id: &'static str, to: Tab, ic: IconName, color: Hsla, value: String, label: &'static str, detail: String, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn stat(&self, id: &'static str, to: Tab, ic: IconName, color: Hsla, value: String, label: &'static str, detail: String, cx: &mut Context<Self>) -> gpui_kit::base::Button {
         let p = self.pal;
-        glass(&p)
-            .id(id)
+        glass_button(&p, id)
+            .items_stretch()
             .cursor_pointer()
             .hover(|s| s.border_color(color.opacity(0.55)))
             .on_click(cx.listener(move |this, _, _, cx| this.go(to, cx)))
@@ -972,8 +994,7 @@ impl Companion {
             for (i, (name, game, total, prog)) in by_player.iter().enumerate() {
                 let who = name.clone();
                 grid = grid.child(
-                    glass(&p)
-                        .id(("ov-pl", i))
+                    glass_button(&p, ("ov-pl", i))
                         .p_2p5()
                         .flex()
                         .items_center()
@@ -1048,8 +1069,7 @@ impl Companion {
             };
             let item = (*name).clone();
             grid = grid.child(
-                glass(&p)
-                    .id(("it-got", i))
+                glass_button(&p, ("it-got", i))
                     .h(px(68.))
                     .px_3()
                     .flex()
@@ -1101,31 +1121,37 @@ impl Companion {
                 });
                 let (feed, n2, item) = (self.feed.clone(), (*name).clone(), (*name).clone());
                 list = list.child(
+                    // the row opens the item; the hint button next to it is a control of its own
                     div()
-                        .id(("it-miss", i))
                         .h(px(48.))
-                        .px_2()
                         .rounded(px(12.))
-                        .cursor_pointer()
                         .hover(|s| s.bg(p.surface_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open(Detail::Item(item.clone()), cx)))
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().size(px(32.)).flex_shrink_0().rounded(px(10.)).bg(if known { p.accent_soft } else { p.surface_active }).flex().items_center().justify_center().child(icon(if known { IconName::MapPin } else { IconName::CircleQuestionMark }).size_4().text_color(if known { p.accent } else { p.dim })))
                         .child(
-                            div()
+                            pressable(("it-miss", i))
+                                .flex()
+                                .items_center()
                                 .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(div().h(px(20.)).flex().items_center().text_sm().child(div().truncate().child((*name).clone())))
-                                .when_some(where_line, |d, l| d.child(l)),
+                                .h_full()
+                                .px_2()
+                                .gap_3()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| this.open(Detail::Item(item.clone()), cx)))
+                                .child(div().size(px(32.)).flex_shrink_0().rounded(px(10.)).bg(if known { p.accent_soft } else { p.surface_active }).flex().items_center().justify_center().child(icon(if known { IconName::MapPin } else { IconName::CircleQuestionMark }).size_4().text_color(if known { p.accent } else { p.dim })))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().h(px(20.)).flex().items_center().text_sm().child(div().truncate().child((*name).clone())))
+                                        .when_some(where_line, |d, l| d.child(l)),
+                                ),
                         )
-                        .when(!known, |d| d.child(Button::new(("it-hint", i)).small().ghost().icon(IconName::Lightbulb).label(tr("Hint")).disabled(!can_hint).on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            feed.say(format!("!hint {n2}"))
-                        }))),
+                        .when(!known, |d| d.child(div().pr_2().child(Button::new(("it-hint", i)).small().ghost().icon(IconName::Lightbulb).label(tr("Hint")).disabled(!can_hint).on_click(move |_, _, _| feed.say(format!("!hint {n2}")))))),
                 );
             }
             col = col.child(list);
@@ -1162,7 +1188,8 @@ impl Companion {
         let requests = |g: &(String, String, bool, Vec<&WorldItem>)| g.3.iter().filter(|w| world_order(st, w).0 < 2).count();
         groups.sort_by(|a, b| a.2.cmp(&b.2).then(requests(b).cmp(&requests(a))).then(weight(b).cmp(&weight(a))).then(b.3.len().cmp(&a.3.len())));
 
-        let toggle = |id: &'static str, label: &'static str, on: bool| div().h(px(28.)).flex().items_center().gap_2().child(Switch::new(id).checked(on).small()).child(div().text_sm().text_color(p.muted).child(label));
+        // a switch with its words, the words clickable too
+        let toggle = |switch: Switch| div().h(px(28.)).flex().items_center().text_sm().text_color(p.muted).child(switch.small());
         col = col
             .child(div().pt_3().child(hint_text(&p, tr("These items wait in your world. When you collect a place, its item goes to whoever it is for."))))
             .child(
@@ -1171,14 +1198,14 @@ impl Companion {
                     .flex_wrap()
                     .gap_x_5()
                     .gap_y_1()
-                    .child(toggle("w-all", tr("Show small stuff and traps too"), everything).id("w-all-row").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                        this.world_everything = !this.world_everything;
+                    .child(toggle(Switch::new("w-all").checked(everything).label(tr("Show small stuff and traps too")).on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.world_everything = *on;
                         cx.notify()
-                    })))
-                    .child(toggle("w-done", tr("Show collected places too"), done).id("w-done-row").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                        this.world_done = !this.world_done;
+                    }))))
+                    .child(toggle(Switch::new("w-done").checked(done).label(tr("Show collected places too")).on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.world_done = *on;
                         cx.notify()
-                    }))),
+                    })))),
             );
         if groups.is_empty() {
             col = col.child(quiet(&p, IconName::CircleCheckBig, tr("Nothing important is left here. Switch on the options above to see the rest.")));
@@ -1191,8 +1218,7 @@ impl Companion {
             let limit = if all { usize::MAX } else { GROUP_ROWS };
             let who = name.clone();
             let mut group = glass(&p).p_2().flex().flex_col().child(
-                div()
-                    .id(("w-head", gi))
+                pressable(("w-head", gi))
                     .px_1p5()
                     .pt_1()
                     .pb_2()
@@ -1216,8 +1242,7 @@ impl Companion {
             if items.len() > GROUP_ROWS {
                 let n = name.clone();
                 group = group.child(
-                    div()
-                        .id(("w-more", gi))
+                    pressable(("w-more", gi))
                         .h(px(36.))
                         .rounded(px(12.))
                         .flex()
@@ -1286,11 +1311,11 @@ impl Companion {
             };
             let who = pl.name.clone();
             grid = grid.child(
-                glass(&p)
-                    .id(("ap-player", i))
+                glass_button(&p, ("ap-player", i))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
+                    .items_stretch()
                     .cursor_pointer()
                     .when(pl.me, |d| d.border_color(p.accent.opacity(0.55)))
                     .hover(|s| s.bg(p.surface_hover).border_color(p.accent.opacity(0.4)))
@@ -1421,22 +1446,13 @@ impl Companion {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .id("log-mine")
-                    .px(px(PAGE))
-                    .pt_3()
-                    .h(px(40.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .child(Switch::new("ap-mine").checked(only_mine).small())
-                    .child(div().text_sm().text_color(p.muted).child(tr("Only what is about me")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.only_mine = !this.only_mine;
+                div().id("log-mine").px(px(PAGE)).pt_3().h(px(40.)).flex().items_center().text_sm().text_color(p.muted).child(
+                    Switch::new("ap-mine").checked(only_mine).small().label(tr("Only what is about me")).on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.only_mine = *on;
                         this.seen_lines = 0;
                         cx.notify()
                     })),
+                ),
             )
             .child(div().flex_1().min_h_0().relative().child(div().id("ap-log").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(list)).child(vbar(&self.scroll)))
             .child(
@@ -1468,10 +1484,18 @@ impl Render for Companion {
         }
         let waiting = st.hints.iter().filter(|h| h.for_me && !h.found).count();
         let tab = self.tab;
+        // width of the page: the window, or the overlay's column
+        let win_w = f32::from(window.viewport_size().width);
+        let page_w = match self.overlay.as_ref().map(|o| o.prefs.layout.as_str()) {
+            Some("full") => win_w.min(820.),
+            Some(_) => overlay::MAIN_W,
+            None => win_w,
+        };
         let body: AnyElement = match tab {
             Tab::Overview => self.render_overview(&st, cx),
             Tab::Items => self.render_items(&st, cx),
             Tab::World => self.render_world(&st, cx),
+            Tab::Tree => self.render_tree(&st, page_w, cx),
         };
         // the page scrolls as a whole; a change of page fades and slides in
         let page: AnyElement = div()
@@ -1486,8 +1510,8 @@ impl Render for Companion {
             self.chat_seen = chats;
         }
         let unread = chats.saturating_sub(self.chat_seen);
-        let chat_button = div()
-            .id("chat-fab")
+        let chat_button = pressable("chat-fab")
+            .accessibility_label(tr("Chat"))
             // the button lies over the list: a click is for the button alone
             .occlude()
             .absolute()
@@ -1538,7 +1562,8 @@ impl Render for Companion {
                     .gap_1()
                     .child(self.nav_item("nav-ov", Tab::Overview, IconName::LayoutDashboard, tr("Overview"), Some(waiting), cx))
                     .child(self.nav_item("nav-items", Tab::Items, IconName::Backpack, tr("Items"), None, cx))
-                    .child(self.nav_item("nav-world", Tab::World, IconName::Earth, tr("My world"), None, cx)),
+                    .child(self.nav_item("nav-world", Tab::World, IconName::Earth, tr("My world"), None, cx))
+                    .child(self.nav_item("nav-tree", Tab::Tree, IconName::Network, tr("Skill tree"), None, cx)),
             )
             .child(div().flex_1().min_h_0().child(page))
             .when(!chat_column, |d| d.child(chat_button))
@@ -1597,21 +1622,20 @@ impl Render for Companion {
     }
 }
 
-/// Development aid: open only the companion window, as a viewer of the given room.
-/// `Kastrel.exe --companion-preview <host> <port> <slot> [password]` (debug builds only).
+/// What the debug previews take over from the app's settings.
 #[cfg(debug_assertions)]
-pub fn preview(args: &[String]) {
+struct Look {
+    paths: kastrel_core::paths::Paths,
+    eco: kastrel_core::ecosystem::Ecosystem,
+    pal: Palette,
+    transparent: bool,
+    dark: bool,
+    prefs: kastrel_core::settings::OverlaySettings,
+}
+
+#[cfg(debug_assertions)]
+fn look() -> Look {
     use kastrel_core::paths::Paths;
-    // `--overlay` anywhere: open it as the overlay, called up with the overlay key
-    let as_overlay = args.iter().any(|a| a == "--overlay" || a == "--hint");
-    // `--hint`: start with the note that names the key, over the window in front
-    let with_hint = args.iter().any(|a| a == "--hint");
-    let args: Vec<String> = args.iter().filter(|a| *a != "--overlay" && *a != "--hint").cloned().collect();
-    if args.len() < 3 {
-        eprintln!("usage: --companion-preview <host> <port> <slot> [password] [--overlay]");
-        return;
-    }
-    let target = Target { host: args[0].clone(), port: args[1].parse().unwrap_or(0), slot: args[2].clone(), password: args.get(3).cloned().unwrap_or_default() };
     let app_dir = Paths::default_app_dir();
     let settings = kastrel_core::settings::GlobalSettings::load(&app_dir);
     crate::i18n::set_locale(&settings.locale);
@@ -1619,73 +1643,229 @@ pub fn preview(args: &[String]) {
     let paths = Paths::new(root, app_dir);
     let eco = kastrel_core::ecosystem::load_cached(&paths.ecosystem_cache());
     let pal = Palette::new(settings.dark_theme, &settings.accent, settings.transparency);
-    let (transparent, dark) = (settings.transparency, settings.dark_theme);
-    let prefs = settings.overlay.clone();
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
-        gpui_kit::init(cx);
-        crate::theme::apply(&pal, cx);
-        if as_overlay {
-            let cache = paths.archipelago_packages();
-            let game_art = GameArt::from(&eco, &paths);
-            let title = format!("{} · Overlay", target.slot);
-            let key = prefs.hotkey.clone();
-            let (handle, view) = gpui_kit::open_window(overlay_options(cx), cx, move |window, cx| cx.new(|cx| Companion::new(target, cache, None, pal, title, game_art, window, cx).into_overlay(prefs, None)))
-                .expect("failed to open window");
-            overlay_window_opened(handle, cx);
-            // DeathLink notes, as Kastrel shows them
-            let deaths = view.read(cx).feed.clone();
-            cx.spawn(async move |cx| {
-                let (mut seen, mut note) = (deaths.deaths().0, None);
-                loop {
-                    cx.background_executor().timer(Duration::from_millis(200)).await;
-                    let (total, latest) = deaths.deaths();
-                    if total > seen {
-                        seen = total;
-                        if let Some(d) = latest {
-                            let front = crate::platform_win::foreground().filter(|f| crate::platform_win::pid_of(*f) != std::process::id());
-                            let previous = note.take();
-                            note = cx.update(|cx| crate::death_note::show(d, pal, front, previous, cx));
-                        }
-                    }
-                }
-            })
-            .detach();
-            let _ = handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| match crate::platform_win::foreground().filter(|_| with_hint) {
-                    Some(front) => v.overlay_hint(front, window, cx),
-                    None => v.overlay_hotkey(None, window, cx),
-                })
-            });
-            match crate::platform_win::Hotkey::register(&key) {
-                Ok(hotkey) => {
-                    cx.spawn(async move |cx| loop {
-                        cx.background_executor().timer(Duration::from_millis(50)).await;
-                        while hotkey.presses.try_recv().is_ok() {
-                            let _ = handle.update(cx, |_, window, cx| view.update(cx, |v, cx| v.overlay_hotkey(None, window, cx)));
-                        }
-                    })
-                    .detach();
-                }
-                Err(e) => eprintln!("{e}"),
-            }
-            return;
+    Look { paths, eco, pal, transparent: settings.transparency, dark: settings.dark_theme, prefs: settings.overlay.clone() }
+}
+
+/// The plain companion window of the debug previews.
+#[cfg(debug_assertions)]
+fn preview_window_options(title: &str, w: f32, cx: &App) -> WindowOptions {
+    let mut opts = TitleBar::window_options();
+    opts.window_background = WindowBackgroundAppearance::MicaBackdrop;
+    if let Some(t) = opts.titlebar.as_mut() {
+        t.title = Some(title.to_string().into());
+    }
+    opts.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(940.)), cx)));
+    opts
+}
+
+/// What `--companion-preview` was asked for.
+#[cfg(debug_assertions)]
+struct Preview {
+    target: Target,
+    as_overlay: bool,
+    with_hint: bool,
+    scroll: Option<f32>,
+}
+
+#[cfg(debug_assertions)]
+impl Preview {
+    fn parse(args: &[String]) -> Option<Self> {
+        // `--overlay` anywhere: open it as the overlay, called up with the overlay key
+        let as_overlay = args.iter().any(|a| a == "--overlay" || a == "--hint");
+        // `--hint`: start with the note that names the key, over the window in front
+        let with_hint = args.iter().any(|a| a == "--hint");
+        // `scroll=<px>`: scrolled down that far (the plain window only)
+        let scroll: Option<f32> = args.iter().find_map(|a| a.strip_prefix("scroll=")).and_then(|v| v.parse().ok());
+        let args: Vec<String> = args.iter().filter(|a| *a != "--overlay" && *a != "--hint" && !a.starts_with("scroll=")).cloned().collect();
+        if args.len() < 3 {
+            return None;
         }
-        let mut opts = TitleBar::window_options();
-        opts.window_background = WindowBackgroundAppearance::MicaBackdrop;
-        if let Some(t) = opts.titlebar.as_mut() {
-            t.title = Some("Archipelago · Preview".into());
-        }
-        opts.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(None, size(px(700.), px(940.)), cx)));
+        let target = Target { host: args[0].clone(), port: args[1].parse().unwrap_or(0), slot: args[2].clone(), password: args.get(3).cloned().unwrap_or_default() };
+        Some(Self { target, as_overlay, with_hint, scroll })
+    }
+}
+
+/// Development aid: open only the companion window, as a viewer of the given room.
+/// `Kastrel.exe --companion-preview <host> <port> <slot> [password]` (debug builds only).
+#[cfg(debug_assertions)]
+pub fn preview(args: &[String]) {
+    let Some(p) = Preview::parse(args) else {
+        eprintln!("usage: --companion-preview <host> <port> <slot> [password] [--overlay]");
+        return;
+    };
+    let look = look();
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| preview_open(p, look, cx));
+}
+
+/// The windows of [`preview`], in a running app.
+#[cfg(debug_assertions)]
+fn preview_open(p: Preview, look: Look, cx: &mut App) {
+    let Preview { target, as_overlay, with_hint, scroll } = p;
+    let Look { paths, eco, pal, transparent, dark, prefs } = look;
+    gpui_kit::init(cx);
+    crate::theme::apply(&pal, cx);
+    if as_overlay {
         let cache = paths.archipelago_packages();
         let game_art = GameArt::from(&eco, &paths);
-        let title = format!("{} · Preview", target.slot);
-        gpui_kit::open_window(opts, cx, move |window, cx| {
-            window.on_next_frame(move |w, _| crate::platform_win::apply_backdrop(w, if transparent { crate::platform_win::Backdrop::Acrylic } else { crate::platform_win::Backdrop::Mica }, dark));
-            cx.new(|cx| Companion::new(target, cache, None, pal, title, game_art, window, cx))
+        let title = format!("{} · Overlay", target.slot);
+        let key = prefs.hotkey.clone();
+        let (handle, view) = gpui_kit::open_window(overlay_options(cx), cx, move |window, cx| {
+            cx.new(|cx| {
+                let mut c = Companion::new(target, cache, None, pal, title, game_art, window, cx);
+                start_tab(&mut c);
+                c.into_overlay(prefs, None)
+            })
         })
         .expect("failed to open window");
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-    });
+        overlay_window_opened(handle, cx);
+        // DeathLink notes, as Kastrel shows them
+        let deaths = view.read(cx).feed.clone();
+        cx.spawn(async move |cx| {
+            let (mut seen, mut note) = (deaths.deaths().0, None);
+            loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let (total, latest) = deaths.deaths();
+                if total > seen {
+                    seen = total;
+                    if let Some(d) = latest {
+                        let desk = desk();
+                        let front = (desk.foreground)().filter(|f| (desk.pid_of)(*f) != std::process::id());
+                        let previous = note.take();
+                        note = cx.update(|cx| crate::death_note::show(d, pal, front, previous, cx));
+                    }
+                }
+            }
+        })
+        .detach();
+        let _ = handle.update(cx, |_, window, cx| {
+            view.update(cx, |v, cx| match (desk().foreground)().filter(|_| with_hint) {
+                Some(front) => v.overlay_hint(front, window, cx),
+                None => v.overlay_hotkey(None, window, cx),
+            })
+        });
+        match crate::platform_win::Hotkey::register(&key) {
+            Ok(hotkey) => {
+                cx.spawn(async move |cx| loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    while hotkey.presses.try_recv().is_ok() {
+                        let _ = handle.update(cx, |_, window, cx| view.update(cx, |v, cx| v.overlay_hotkey(None, window, cx)));
+                    }
+                })
+                .detach();
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+        return;
+    }
+    let opts = preview_window_options("Archipelago · Preview", 700., cx);
+    let cache = paths.archipelago_packages();
+    let game_art = GameArt::from(&eco, &paths);
+    let title = format!("{} · Preview", target.slot);
+    let (handle, view) = gpui_kit::open_window(opts, cx, move |window, cx| {
+        window.on_next_frame(move |w, _| crate::platform_win::apply_backdrop(w, if transparent { crate::platform_win::Backdrop::Acrylic } else { crate::platform_win::Backdrop::Mica }, dark));
+        cx.new(|cx| {
+            let mut c = Companion::new(target, cache, None, pal, title, game_art, window, cx);
+            start_tab(&mut c);
+            c
+        })
+    })
+    .expect("failed to open window");
+    // `scroll=<px>`: down the page once the room has come in, as a player would scroll
+    if let Some(y) = scroll {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = handle.update(cx, |_, _, cx| {
+                view.update(cx, |v, cx| {
+                    v.page_scroll.set_offset(point(px(0.), px(-y)));
+                    cx.notify()
+                })
+            });
+        })
+        .detach();
+    }
+    cx.on_window_closed(|cx, _| cx.quit()).detach();
+}
+
+/// What `--companion-demo` was asked for.
+#[cfg(debug_assertions)]
+struct Demo {
+    tab: Tab,
+    side: tree::TreeSide,
+    narrow: bool,
+    as_overlay: bool,
+    full: bool,
+    scroll: Option<f32>,
+}
+
+#[cfg(debug_assertions)]
+impl Demo {
+    fn parse(args: &[String]) -> Self {
+        let has = |a: &str| args.iter().any(|x| x == a);
+        let tab = if has("overview") { Tab::Overview } else if has("items") { Tab::Items } else if has("world") { Tab::World } else { Tab::Tree };
+        let side = if has("waits") { tree::TreeSide::Waits } else { tree::TreeSide::Needs };
+        // `overlay` (and `full` for the layout over the whole game): the overlay over the window
+        // in front, brought up as the key does after two seconds
+        let scroll: Option<f32> = args.iter().find_map(|a| a.strip_prefix("scroll=")).and_then(|v| v.parse().ok());
+        Self { tab, side, narrow: has("narrow"), as_overlay: has("overlay"), full: has("full"), scroll }
+    }
+}
+
+/// Debug builds: the companion window on a made-up room, for screenshots.
+/// `--companion-demo [needs|waits] [narrow] [overview|items|world]`
+#[cfg(debug_assertions)]
+pub fn demo(args: &[String]) {
+    let d = Demo::parse(args);
+    let look = look();
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| demo_open(d, look, cx));
+}
+
+/// The window of [`demo`], in a running app.
+#[cfg(debug_assertions)]
+fn demo_open(d: Demo, look: Look, cx: &mut App) {
+    let Demo { tab, side, narrow, as_overlay, full, scroll } = d;
+    let Look { paths, eco, pal, transparent, dark, mut prefs } = look;
+    if full {
+        prefs.layout = "full".into();
+    } else if as_overlay {
+        prefs.layout = "side".into();
+    }
+    gpui_kit::init(cx);
+    crate::theme::apply(&pal, cx);
+    let cache = paths.archipelago_packages();
+    let game_art = GameArt::from(&eco, &paths);
+    // nobody listens there: the viewer gives up, the made-up room takes its place
+    let target = Target { host: "127.0.0.1".into(), port: 1, slot: "Justin".into(), password: String::new() };
+    let made_up = move |c: Companion| Companion { _viewer: None, feed: Feed::fixed(crate::dev::demo_state()), tab, tree_side: side, ..c };
+    if as_overlay {
+        let (handle, view) = gpui_kit::open_window(overlay_options(cx), cx, move |window, cx| {
+            cx.new(|cx| made_up(Companion::new(target, cache, None, pal, "Justin · Lethal Company".into(), game_art, window, cx).into_overlay(prefs, None)))
+        })
+        .expect("failed to open window");
+        overlay_window_opened(handle, cx);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = handle.update(cx, |_, window, cx| view.update(cx, |v, cx| v.overlay_hotkey(None, window, cx)));
+            // `scroll=<px>`: down the page once it is laid out, as a player would scroll
+            if let Some(y) = scroll {
+                cx.background_executor().timer(Duration::from_millis(900)).await;
+                let _ = handle.update(cx, |_, _, cx| {
+                    view.update(cx, |v, cx| {
+                        v.page_scroll.set_offset(point(px(0.), px(-y)));
+                        cx.notify()
+                    })
+                });
+            }
+        })
+        .detach();
+        return;
+    }
+    let opts = preview_window_options("Archipelago · Demo", if narrow { 552. } else { 760. }, cx);
+    gpui_kit::open_window(opts, cx, move |window, cx| {
+        window.on_next_frame(move |w, _| crate::platform_win::apply_backdrop(w, if transparent { crate::platform_win::Backdrop::Acrylic } else { crate::platform_win::Backdrop::Mica }, dark));
+        cx.new(|cx| made_up(Companion::new(target, cache, None, pal, "Justin · Lethal Company".into(), game_art, window, cx)))
+    })
+    .expect("failed to open window");
+    cx.on_window_closed(|cx, _| cx.quit()).detach();
 }
 
 /// The overlay's window: above everything, no frame, no taskbar button, see-through where
@@ -1712,8 +1892,9 @@ pub fn overlay_options(cx: &App) -> WindowOptions {
 /// background shows wherever the panel is not (around the start note, while sliding).
 pub fn overlay_window_opened(handle: AnyWindowHandle, cx: &mut App) {
     let _ = handle.update(cx, |_, window, cx| {
-        if let Some(h) = crate::platform_win::hwnd(window) {
-            crate::platform_win::no_frame(h);
+        let d = desk();
+        if let Some(h) = (d.hwnd)(window) {
+            (d.no_frame)(h);
         }
         gpui_kit::base::Root::update(window, cx, |root, _, cx| {
             let style = std::mem::take(root.style());
@@ -1774,8 +1955,7 @@ impl Companion {
         let game = st.players.iter().find(|pl| pl.name == name).map(|pl| pl.game.clone()).unwrap_or_default();
         let who = name.to_string();
         let thumb = self.game_thumb(&game, 34.);
-        glass(&p)
-            .id(id)
+        glass_button(&p, id)
             .p_3()
             .flex()
             .items_center()
@@ -2026,8 +2206,10 @@ impl Companion {
                 .justify_center()
                 .p_5()
                 .child(
-                    div()
-                        .id("sheet-backdrop")
+                    // a click beside the pop-up closes it; the keyboard has the X for that
+                    pressable("sheet-backdrop")
+                        .accessibility_label(tr("Close"))
+                        .tab_stop(false)
                         .absolute()
                         .inset_0()
                         .occlude()
@@ -2069,3 +2251,30 @@ impl Companion {
         )
     }
 }
+
+/// `KASTREL_COMPANION_TAB=tree|waits|items|world`: the preview starts on that page (debug builds).
+#[cfg(debug_assertions)]
+fn start_tab(c: &mut Companion) {
+    match std::env::var("KASTREL_COMPANION_TAB").unwrap_or_default().as_str() {
+        "tree" => c.tab = Tab::Tree,
+        "waits" => {
+            c.tab = Tab::Tree;
+            c.tree_side = tree::TreeSide::Waits;
+        }
+        "items" => c.tab = Tab::Items,
+        "world" => c.tab = Tab::World,
+        _ => {}
+    }
+    // `KASTREL_TREE_OPEN=<player>,…`: those branches start opened
+    for name in std::env::var("KASTREL_TREE_OPEN").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+        c.tree_open.insert(name.to_string());
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/companion.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "tests/companion_live.rs"]
+mod live_tests;

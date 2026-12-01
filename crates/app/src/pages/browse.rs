@@ -186,8 +186,11 @@ impl Workspace {
         let ws = cx.entity();
         let pk = pkg.clone();
         let install = self.install_button(pkg, ("inst", ix), false, cx);
+        let open_name = name.clone();
+        // the mod (picture, names, numbers) is the button that shows its details; installing
+        // and the details button sit beside it, not inside it
         div()
-            .id(("pkg", ix))
+            .id(("pkg-row", ix))
             .h(px(84.))
             .py(px(5.))
             .child(
@@ -198,11 +201,21 @@ impl Workspace {
                     .gap_3()
                     .px_3()
                     .rounded(px(12.))
-                    .cursor_pointer()
                     .bg(p.surface)
                     .border_1()
                     .border_color(p.border)
                     .hover(|d| d.bg(p.surface_hover))
+                    .child(
+                        pressable(("pkg", ix))
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .cursor_pointer()
+                            .accessibility_label(pkg.name.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_detail(&open_name, window, cx)))
                     .child(div().size(px(52.)).rounded(px(10.)).overflow_hidden().bg(p.surface_active).flex_shrink_0().when_some(ic, |d, path| d.child(img(path).size_full().rounded(px(10.)))))
                     .child(
                         div()
@@ -235,13 +248,10 @@ impl Workspace {
                             .child(div().flex().items_center().gap_1().child(icon(IconName::Download).size_3()).child(fmt_count(pkg.total_downloads)))
                             .child(div().flex().items_center().gap_1().child(icon(IconName::ThumbsUp).size_3()).child(pkg.rating_score.to_string())),
                     )
+                    )
                     .child(div().w(px(130.)).flex().justify_end().flex_shrink_0().child(install))
-                    .child(Button::new(("det", ix)).small().ghost().icon(IconName::Info).tooltip(tr("Show details")).on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_detail(&name2, window, cx)
-                    }))),
+                    .child(Button::new(("det", ix)).small().ghost().icon(IconName::Info).tooltip(tr("Show details")).on_click(cx.listener(move |this, _, window, cx| this.open_detail(&name2, window, cx)))),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.open_detail(&name, window, cx)))
             .context_menu(move |menu, _, _| {
                 let (a, b, c) = (ws.clone(), ws.clone(), ws.clone());
                 let (n1, n2, n3) = (pk.full_name.clone(), pk.full_name.clone(), pk.full_name.clone());
@@ -377,8 +387,7 @@ impl Workspace {
                                     .child(div().flex().flex_wrap().gap_1().pt_1().children(pkg.categories.iter().map(|c| tag(c.clone(), p.muted)))),
                             )
                             .child(
-                                div()
-                                    .id("detail-close")
+                                pressable("detail-close")
                                     .size(px(36.))
                                     .rounded_full()
                                     .flex_shrink_0()
@@ -557,7 +566,7 @@ impl Workspace {
                 }),
             )
             .track_scroll(&self.browse.scroll)
-            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .flex_1()
             .px_6()
             .into_any_element()
@@ -566,3 +575,7 @@ impl Workspace {
         div().size_full().flex().flex_col().child(div().px_6().pt_6().pb_4().child(toolbar)).child(body).when(count > 0, |d| d.child(vbar(&self.browse.scroll)))
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/browse.rs"]
+mod tests;

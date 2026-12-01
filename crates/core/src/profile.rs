@@ -129,27 +129,8 @@ pub fn update_tmp_name() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn playtime_adds_up_and_stays_on_this_computer() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(playtime(tmp.path()), 0);
-        assert_eq!(add_playtime(tmp.path(), 90).unwrap(), 90);
-        assert_eq!(add_playtime(tmp.path(), 30).unwrap(), 120);
-        assert_eq!(playtime(tmp.path()), 120);
-        assert!(playtime_file(tmp.path()).starts_with(tmp.path().join("_state").join("kastrel-local")));
-    }
-    #[test]
-    fn names() {
-        assert_eq!(check_name("", &[]), NameCheck::Empty);
-        assert_eq!(check_name("My Profile", &[]), NameCheck::Valid("My Profile".into()));
-        assert!(matches!(check_name("default", &["Default".into()]), NameCheck::Invalid(_)));
-        assert!(matches!(check_name("_x", &[]), NameCheck::Invalid(_)));
-        assert_eq!(sanitize("a:b*c. "), "abc");
-    }
-}
+#[path = "tests/profile.rs"]
+mod tests;
 
 // ---------------------------------------------------------------- Kastrel profile extras
 

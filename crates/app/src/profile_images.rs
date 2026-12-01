@@ -187,6 +187,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "tests/profile_images.rs"]
+mod more_tests;
+
+#[cfg(test)]
 mod fit_tests {
     use super::*;
 

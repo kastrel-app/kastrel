@@ -270,11 +270,21 @@ pub struct LaunchRequest<'a> {
 #[cfg(windows)]
 fn spawn_detached(mut cmd: Command) -> Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
+    if crate::sandbox::active() {
+        // a process that ends at once, in place of the game
+        cmd = Command::new("cmd");
+        cmd.args(["/C", "exit", "0"]).creation_flags(0x08000000);
+        return cmd.spawn().map_err(|e| Error::new("Failed to start the game", e.to_string()));
+    }
     cmd.creation_flags(0x00000008 | 0x00000200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     cmd.spawn().map_err(|e| Error::new("Failed to start the game", e.to_string()))
 }
 #[cfg(not(windows))]
 fn spawn_detached(mut cmd: Command) -> Result<std::process::Child> {
+    if crate::sandbox::active() {
+        // a process that ends at once, in place of the game
+        cmd = Command::new("true");
+    }
     cmd.spawn().map_err(|e| Error::new("Failed to start the game", e.to_string()))
 }
 
@@ -302,6 +312,33 @@ fn split_extra(extra: &str) -> Vec<String> {
 
 /// Start the game. Returns the spawned child for direct launches (None for Steam/EGS URL launches).
 pub fn launch(req: &LaunchRequest) -> Result<Option<std::process::Child>> {
+    match plan(req, &detect::egs_installed)? {
+        Plan::Steam(cmd) => {
+            spawn_detached(cmd).map_err(|e| Error::new("Error starting Steam", e.message))?;
+            Ok(None)
+        }
+        Plan::Url(url) => {
+            fsutil::open_url(&url);
+            Ok(None)
+        }
+        Plan::Direct(cmd) => spawn_detached(cmd).map(Some),
+    }
+}
+
+/// How a game gets started.
+#[derive(Debug)]
+pub(crate) enum Plan {
+    /// Steam starts it (`steam -applaunch`); the process is Steam's.
+    Steam(Command),
+    /// A launcher URL (Epic Games Launcher).
+    Url(String),
+    /// The game's own executable, watched as a child.
+    Direct(Command),
+}
+
+/// Everything [`launch`] does except starting a process: links the profile into the game
+/// folder, writes the doorstop config and builds the command. `egs` lists the Epic installs.
+pub(crate) fn plan(req: &LaunchRequest, egs: &dyn Fn() -> Vec<detect::EgsEntry>) -> Result<Plan> {
     let game = req.game;
     if !req.game_dir.exists() {
         return Err(Error::new(
@@ -324,34 +361,32 @@ pub fn launch(req: &LaunchRequest) -> Result<Option<std::process::Child>> {
             let exe = if cfg!(windows) { steam.join("steam.exe") } else { steam.join("steam.sh") };
             let mut cmd = Command::new(exe);
             cmd.arg("-applaunch").arg(&dist_id).args(&args).args(&extra);
-            spawn_detached(cmd).map_err(|e| Error::new("Error starting Steam", e.message))?;
-            Ok(None)
+            Ok(Plan::Steam(cmd))
         }
         "epic-games-store" => {
             if game.package_loader == "bepinex" {
                 set_doorstop_enabled(req.profile, req.mode == Mode::Modded)?;
                 link_profile(game, req.profile, req.game_dir)?;
             }
-            let entry = detect::egs_installed()
+            let entry = egs()
                 .into_iter()
                 .find(|e| e.app_name.eq_ignore_ascii_case(&dist_id))
                 .ok_or_else(|| Error::new("Failed to start the game", "The game was not found in the Epic Games Launcher."))?;
-            fsutil::open_url(&format!(
+            Ok(Plan::Url(format!(
                 "com.epicgames.launcher://apps/{}%3A{}%3A{}?action=launch&silent=true",
                 entry.namespace_id, entry.item_id, entry.artifact_id
-            ));
-            Ok(None)
+            )))
         }
         "xbox-game-pass" => {
             let exe = req.game_dir.join("gamelaunchhelper.exe");
             let mut cmd = Command::new(exe);
             cmd.current_dir(req.game_dir).args(&args).args(&extra);
-            spawn_detached(cmd).map(Some)
+            Ok(Plan::Direct(cmd))
         }
         _ => {
             let mut cmd = Command::new(find_exe(game, req.game_dir)?);
             cmd.current_dir(req.game_dir).args(&args).args(&extra);
-            spawn_detached(cmd).map(Some)
+            Ok(Plan::Direct(cmd))
         }
     }
 }
@@ -378,13 +413,8 @@ pub fn running_game_pids(game: &Game, sys: &mut sysinfo::System) -> Vec<u32> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn split() {
-        assert_eq!(split_extra(r#"-a "b c" d"#), vec!["-a", "b c", "d"]);
-    }
-}
+#[path = "tests/launch.rs"]
+mod tests;
 
 /// The game's executable in its folder (first match of the ecosystem's exe names).
 fn find_exe(game: &Game, game_dir: &Path) -> Result<PathBuf> {

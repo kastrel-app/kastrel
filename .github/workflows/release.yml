@@ -4,6 +4,7 @@
 #   Pushing a tag `vX.Y.Z` (matching the version in Cargo.toml) by hand does the same. Both build
 #   all platforms and publish a GitHub release with the archives, the Windows installer and SHA256SUMS.txt.
 #   The in-app updater reads exactly these file names, so keep them in sync with `kastrel_core::update::asset_name`.
+# - Nothing is published unless every test passes and they cover at least 95 % of the lines.
 # - "Run workflow" in the Actions tab builds as artifacts without publishing a release, either all
 #   platforms or only Windows (much cheaper: macOS runners cost the most minutes).
 name: Release
@@ -36,6 +37,47 @@ env:
   KASTREL_UPDATE_REPO: ${{ github.repository }}
 
 jobs:
+  # every test of the workspace (core and the headless app UI) with coverage; below 95 % of the
+  # lines the release is not published. The app tests are only run on Windows so far.
+  test:
+    name: Tests and coverage
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # the tests expect a local build: no update source baked in
+      KASTREL_UPDATE_REPO: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Run all tests with coverage
+        shell: bash
+        run: |
+          cargo llvm-cov --workspace --no-fail-fast --summary-only --fail-under-lines 95 \
+            --ignore-filename-regex '([\\/]tests[\\/]|[\\/]examples[\\/])' 2>&1 | tee coverage.txt
+
+      - name: Coverage summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '```'
+            grep -E '^(Filename|TOTAL|-{5})' coverage.txt || true
+            grep -E '^test result:' coverage.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: Build (${{ matrix.name }})
     strategy:
@@ -72,7 +114,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev libvulkan1
 
+      # Windows runs every test in the test job; here the core is checked on Linux and macOS
       - name: Test core
+        if: runner.os != 'Windows'
         run: cargo test --release -p kastrel-core
 
       - name: Build and package (Windows)
@@ -167,7 +211,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [test, build]
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

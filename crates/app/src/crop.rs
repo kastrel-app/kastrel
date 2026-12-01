@@ -69,13 +69,24 @@ impl CropState {
         self.rect = crate::profile_images::default_rect(&self.img, self.kind);
     }
 
+    /// Move the frame by a fraction of its own size (the arrow keys).
+    pub fn nudge(&mut self, dx: f32, dy: f32) {
+        self.rect.0 += dx * self.rect.2;
+        self.rect.1 += dy * self.rect.3;
+        self.clamp();
+    }
+
     pub fn cleanup(&self) {
         let _ = std::fs::remove_file(&self.preview);
     }
 }
 
-/// The crop view, fitted into `max_w` × `max_h`.
-pub fn view(state: Rc<RefCell<CropState>>, max_w: f32, max_h: f32, accent: Hsla) -> Div {
+/// The crop view, fitted into `max_w` × `max_h`. The frame moves with the mouse, and with the
+/// arrow keys (+ and − zoom) once the picture has the keyboard.
+pub fn view(state: Rc<RefCell<CropState>>, max_w: f32, max_h: f32, accent: Hsla, window: &mut Window, cx: &mut App) -> Div {
+    let focus = window.use_keyed_state("crop-stage-focus", cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let keys = state.clone();
+    let focus2 = focus.clone();
     let s = state.borrow();
     let (iw, ih) = s.size();
     let (sx, sy, sw, sh) = s.stage;
@@ -95,12 +106,32 @@ pub fn view(state: Rc<RefCell<CropState>>, max_w: f32, max_h: f32, accent: Hsla)
         .justify_center()
         .child(
             div()
+                .id("crop-stage")
+                .track_focus(&focus)
+                .role(Role::Image)
+                .aria_label(crate::i18n::tr("Picture section: drag it or move it with the arrow keys, + and - zoom"))
                 .relative()
                 .w(px(dw))
                 .h(px(dh))
                 .overflow_hidden()
                 .rounded(px(8.))
                 .cursor_move()
+                .focus(|s| s.border_2().border_color(accent))
+                .on_key_down(move |ev, window, cx| {
+                    let step = if ev.keystroke.modifiers.shift { 0.25 } else { 0.05 };
+                    let mut st = keys.borrow_mut();
+                    match ev.keystroke.key.as_str() {
+                        "left" => st.nudge(-step, 0.),
+                        "right" => st.nudge(step, 0.),
+                        "up" => st.nudge(0., -step),
+                        "down" => st.nudge(0., step),
+                        "+" | "=" => st.zoom(1. / 1.15),
+                        "-" => st.zoom(1.15),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    window.refresh();
+                })
                 // checkerboard-ish backdrop so transparent padding is recognisable
                 .bg(hsla(0., 0., 0.22, 1.))
                 .child(div().absolute().left(px(ix)).top(px(iy)).w(px(idw)).h(px(idh)).child(img(preview).size_full()))
@@ -120,7 +151,8 @@ pub fn view(state: Rc<RefCell<CropState>>, max_w: f32, max_h: f32, accent: Hsla)
                         .border_color(accent)
                         .when(round_icon, |d| d.rounded(px(fw * 0.12))),
                 )
-                .on_mouse_down(MouseButton::Left, move |ev, window, _| {
+                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                    window.focus(&focus2, cx);
                     let mut st = s2.borrow_mut();
                     st.drag = Some((ev.position, (st.rect.0, st.rect.1)));
                     window.refresh();
@@ -141,12 +173,18 @@ pub fn view(state: Rc<RefCell<CropState>>, max_w: f32, max_h: f32, accent: Hsla)
                     let st = s4.clone();
                     move |_, _, _| st.borrow_mut().drag = None
                 })
-                .on_scroll_wheel(move |ev, window, _| {
+                .on_scroll(move |ev, window, _| {
                     let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
                     if dy != 0. {
                         s4.borrow_mut().zoom((1. - dy * 0.002).clamp(0.5, 1.5));
                         window.refresh();
                     }
-                }),
+                })
+                // found by its role and label in UI tests, like the controls
+                .test_support(),
         )
 }
+
+#[cfg(test)]
+#[path = "tests/crop.rs"]
+mod tests;

@@ -124,37 +124,34 @@ pub fn steam_dir(setting: Option<&str>) -> Option<PathBuf> {
     if let Some(s) = setting.filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(s));
     }
+    steam_candidates().into_iter().find(|p| p.exists())
+}
+
+/// Where Steam may be installed, most likely first (registry entries, then the default folder).
+fn steam_candidates() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         use winreg::enums::*;
-        for (root, path, name) in [
+        let mut v: Vec<PathBuf> = [
             (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
             (HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
             (HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
-        ] {
-            if let Some(p) = reg_str(root, path, name) {
-                let p = PathBuf::from(p.replace('/', "\\"));
-                if p.exists() {
-                    return Some(p);
-                }
-            }
-        }
-        let def = PathBuf::from(r"C:\Program Files (x86)\Steam");
-        if def.exists() {
-            return Some(def);
-        }
+        ]
+        .into_iter()
+        .filter_map(|(root, path, name)| reg_str(root, path, name))
+        .map(|p| PathBuf::from(p.replace('/', "\\")))
+        .collect();
+        v.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
+        v
     }
     #[cfg(not(windows))]
     {
-        let home = dirs::home_dir()?;
-        for c in [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/data/Steam"] {
-            let p = home.join(c);
-            if p.exists() {
-                return Some(p);
-            }
-        }
+        let home = dirs::home_dir();
+        [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/data/Steam"]
+            .iter()
+            .filter_map(|c| home.as_ref().map(|h| h.join(c)))
+            .collect()
     }
-    None
 }
 
 /// All `steamapps` folders (main + libraries from libraryfolders.vdf).
@@ -242,7 +239,11 @@ pub struct EgsEntry {
 }
 
 pub fn egs_installed() -> Vec<EgsEntry> {
-    let path = Path::new(r"C:\ProgramData\Epic\UnrealEngineLauncher\LauncherInstalled.dat");
+    egs_installed_from(Path::new(r"C:\ProgramData\Epic\UnrealEngineLauncher\LauncherInstalled.dat"))
+}
+
+/// [`egs_installed`] from the launcher's list at `path`.
+pub(crate) fn egs_installed_from(path: &Path) -> Vec<EgsEntry> {
     let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return vec![] };
     let s = |e: &serde_json::Value, k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -269,33 +270,38 @@ pub fn egs_installed() -> Vec<EgsEntry> {
 pub fn xbox_installed() -> HashMap<String, PathBuf> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let out = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "Get-AppxPackage | Where-Object { -not $_.IsFramework } | Select-Object Name, InstallLocation | ConvertTo-Json -Compress",
-            ])
-            .creation_flags(0x08000000)
-            .output();
-        let Ok(out) = out else { return HashMap::new() };
-        let text = String::from_utf8_lossy(&out.stdout);
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return HashMap::new() };
-        let arr = match v {
-            serde_json::Value::Array(a) => a,
-            o => vec![o],
-        };
-        arr.iter()
-            .filter_map(|e| {
-                Some((
-                    e.get("Name")?.as_str()?.to_lowercase(),
-                    PathBuf::from(e.get("InstallLocation")?.as_str()?),
-                ))
-            })
-            .collect()
+        let Ok(out) = appx_command().output() else { return HashMap::new() };
+        parse_appx(&String::from_utf8_lossy(&out.stdout))
     }
     #[cfg(not(windows))]
     HashMap::new()
+}
+
+/// The PowerShell call [`xbox_installed`] runs.
+#[cfg(windows)]
+pub(crate) fn appx_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new("powershell.exe");
+    c.args([
+        "-NoProfile",
+        "-Command",
+        "Get-AppxPackage | Where-Object { -not $_.IsFramework } | Select-Object Name, InstallLocation | ConvertTo-Json -Compress",
+    ])
+    .creation_flags(0x08000000);
+    c
+}
+
+/// What `Get-AppxPackage | ConvertTo-Json` prints (one object or a list): name -> folder.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_appx(text: &str) -> HashMap<String, PathBuf> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return HashMap::new() };
+    let arr = match v {
+        serde_json::Value::Array(a) => a,
+        o => vec![o],
+    };
+    arr.iter()
+        .filter_map(|e| Some((e.get("Name")?.as_str()?.to_lowercase(), PathBuf::from(e.get("InstallLocation")?.as_str()?))))
+        .collect()
 }
 
 // ---------------------------------------------------------------- Combined
@@ -317,6 +323,10 @@ pub struct Installed {
 
 impl Installed {
     pub fn scan(steam_setting: Option<&str>, with_xbox: bool) -> Self {
+        // the sandbox finds no games on the machine, so no real game folder is ever touched
+        if crate::sandbox::active() {
+            return Self::default();
+        }
         let steam_dir = steam_dir(steam_setting);
         let steam_apps = steam_dir.as_deref().map(steam_installed_apps).unwrap_or_default();
         Self { steam_dir, steam_apps, egs: egs_installed(), xbox: if with_xbox { xbox_installed() } else { HashMap::new() } }
@@ -365,34 +375,5 @@ pub fn validate_exe(game: &Game, exe: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn vdf() {
-        let t = r#""libraryfolders"
-{
-	"0"
-	{
-		"path"		"C:\\Program Files (x86)\\Steam"
-		"apps" { "228980" "1" }
-	}
-	"1" { "path" "D:\\SteamLibrary" }
-}"#;
-        let v = parse_vdf(t).unwrap();
-        let lf = v.get("libraryfolders").unwrap();
-        assert_eq!(lf.get("1").unwrap().get("path").unwrap().as_str(), Some("D:\\SteamLibrary"));
-        assert_eq!(lf.get("0").unwrap().get("path").unwrap().as_str(), Some("C:\\Program Files (x86)\\Steam"));
-    }
-
-    /// Runs against the real machine; prints what it finds.
-    #[test]
-    #[ignore]
-    fn detect_real() {
-        let eco = Ecosystem::bundled();
-        let inst = Installed::scan(None, false);
-        println!("steam: {:?}, apps: {}", inst.steam_dir, inst.steam_apps.len());
-        for d in inst.detect_all(&eco) {
-            println!("{} [{}] {}", d.game.display_name, d.platform, d.dir.display());
-        }
-    }
-}
+#[path = "tests/detect.rs"]
+mod tests;

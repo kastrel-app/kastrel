@@ -23,13 +23,18 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// `%APPDATA%\Kastrel`, or the folder in `KASTREL_APP_DIR` (to try a build on a copy of
+    /// the settings without touching the real ones).
     pub fn default_app_dir() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Kastrel")
+        if let Some(d) = std::env::var_os("KASTREL_APP_DIR").filter(|d| !d.is_empty()) {
+            return PathBuf::from(d);
+        }
+        crate::sandbox::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("Kastrel")
     }
 
     /// App folder of versions released as "JustModMan".
     pub fn legacy_app_dir() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("JustModMan")
+        crate::sandbox::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("JustModMan")
     }
 
     /// First start after the rename: move the old app folder (settings, profiles in the default
@@ -42,7 +47,7 @@ impl Paths {
 
     /// r2modman's default data folder (`%APPDATA%/r2modmanPlus-local`).
     pub fn r2modman_dir() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("r2modmanPlus-local")
+        crate::sandbox::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("r2modmanPlus-local")
     }
 
     pub fn new(root: PathBuf, app_dir: PathBuf) -> Self {
@@ -155,41 +160,5 @@ pub fn mask_user(p: &Path) -> String {
 }
 
 #[cfg(test)]
-mod migrate_tests {
-    use super::*;
-
-    #[test]
-    fn moves_old_app_folder_and_rebases_paths() {
-        let tmp = tempfile::tempdir().unwrap();
-        let old = tmp.path().join("JustModMan");
-        let new = tmp.path().join("Kastrel");
-        std::fs::create_dir_all(old.join("data").join("REPO").join("profiles").join("Default")).unwrap();
-        let mut s = crate::settings::GlobalSettings::default();
-        s.data_directory = old.join("data").display().to_string();
-        s.game_storage.insert("REPO".into(), old.join("data").join("REPO").display().to_string());
-        s.game_storage.insert("PEAK".into(), r"D:\JustModMan\PEAK".into());
-        s.save(&old).unwrap();
-
-        assert!(migrate_app_dir(&old, &new).unwrap());
-        assert!(!old.exists());
-        assert!(new.join("data").join("REPO").join("profiles").join("Default").is_dir());
-        let s2 = crate::settings::GlobalSettings::load(&new);
-        assert_eq!(s2.data_directory, new.join("data").display().to_string());
-        assert_eq!(s2.game_storage["REPO"], new.join("data").join("REPO").display().to_string());
-        assert_eq!(s2.game_storage["PEAK"], r"D:\JustModMan\PEAK", "other drives stay untouched");
-
-        // second start: nothing to do
-        assert!(!migrate_app_dir(&old, &new).unwrap());
-    }
-
-    #[test]
-    fn keeps_existing_new_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let old = tmp.path().join("JustModMan");
-        let new = tmp.path().join("Kastrel");
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::create_dir_all(&new).unwrap();
-        assert!(!migrate_app_dir(&old, &new).unwrap());
-        assert!(old.exists());
-    }
-}
+#[path = "tests/paths.rs"]
+mod migrate_tests;

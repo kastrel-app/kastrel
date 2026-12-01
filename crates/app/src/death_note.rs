@@ -4,6 +4,7 @@
 //! Like the overlay it is a window of its own above the game: see-through, it lets clicks
 //! through and never takes the keyboard. It slides in from the left, stays a few seconds and
 //! slides out again. A new death replaces the note that is still showing.
+use crate::companion::{area_in, desk};
 use crate::i18n::tr;
 use crate::platform_win as win;
 use crate::theme::Palette;
@@ -74,10 +75,10 @@ pub fn show(death: Death, pal: Palette, game: Option<win::HWND>, previous: Optio
     let (handle, view) = gpui_kit::open_window(opts, cx, move |_, cx| cx.new(|_| DeathNote { death, pal, leaving: false })).ok()?;
     crate::companion::overlay_window_opened(handle, cx);
     let _ = handle.update(cx, |_, window, cx| {
-        let Some(h) = win::hwnd(window) else { return };
-        let scale = win::scale_of(h);
-        let area = game.and_then(win::client_rect).filter(|r| r.width() >= 320 && r.height() >= 240).or_else(|| win::monitor_of(game.unwrap_or(h)));
-        let rect = area.map(|a| {
+        let d = desk();
+        let Some(h) = (d.hwnd)(window) else { return };
+        let scale = (d.scale_of)(h);
+        let rect = area_in(game, h).map(|a| {
             let s = |v: f32| (v * scale).round() as i32;
             let left = a.left + s(GAP);
             let bottom = a.bottom - s(GAP);
@@ -87,10 +88,10 @@ pub fn show(death: Death, pal: Palette, game: Option<win::HWND>, previous: Optio
         // size and its first frame
         cx.spawn(async move |_| {
             if let Some(r) = rect {
-                win::place(h, r);
+                (d.place)(h, r);
             }
-            win::set_click_through(h, true);
-            win::show_inactive(h);
+            (d.set_click_through)(h, true);
+            (d.show_inactive)(h);
         })
         .detach();
         // stay a few seconds, slide out, then close
@@ -109,3 +110,7 @@ pub fn show(death: Death, pal: Palette, game: Option<win::HWND>, previous: Optio
     });
     Some(handle)
 }
+
+#[cfg(test)]
+#[path = "tests/death_note.rs"]
+mod tests;

@@ -15,28 +15,30 @@ pub fn repo() -> Option<&'static str> {
     option_env!("KASTREL_UPDATE_REPO").filter(|s| !s.is_empty())
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+const ASSET: Option<&str> = Some("kastrel-windows-x86_64.zip");
+#[cfg(target_os = "macos")]
+const ASSET: Option<&str> = Some("kastrel-macos-universal.tar.gz");
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const ASSET: Option<&str> = Some("kastrel-linux-x86_64.tar.gz");
+#[cfg(not(any(all(windows, target_arch = "x86_64"), target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
+const ASSET: Option<&str> = None;
+
 /// Name of the release archive for this platform.
 pub fn asset_name() -> Option<&'static str> {
-    if cfg!(all(windows, target_arch = "x86_64")) {
-        Some("kastrel-windows-x86_64.zip")
-    } else if cfg!(target_os = "macos") {
-        Some("kastrel-macos-universal.tar.gz")
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some("kastrel-linux-x86_64.tar.gz")
-    } else {
-        None
-    }
+    ASSET
 }
+
+#[cfg(windows)]
+const EXE_IN_ARCHIVE: &str = "Kastrel.exe";
+#[cfg(target_os = "macos")]
+const EXE_IN_ARCHIVE: &str = "Kastrel.app/Contents/MacOS/Kastrel";
+#[cfg(not(any(windows, target_os = "macos")))]
+const EXE_IN_ARCHIVE: &str = "Kastrel";
 
 /// Path of the executable inside the archive.
 fn exe_in_archive() -> &'static str {
-    if cfg!(windows) {
-        "Kastrel.exe"
-    } else if cfg!(target_os = "macos") {
-        "Kastrel.app/Contents/MacOS/Kastrel"
-    } else {
-        "Kastrel"
-    }
+    EXE_IN_ARCHIVE
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,8 +98,13 @@ fn http_error(what: &str, e: ureq::Error) -> Error {
 
 /// Asks GitHub for the latest release of `repo`. `Ok(None)` means up to date (or no release yet).
 pub fn check(repo: &str, current: Version) -> Result<Option<Release>> {
+    check_at(&api_base(), repo, current)
+}
+
+/// [`check`] against the GitHub API at `api`.
+pub(crate) fn check_at(api: &str, repo: &str, current: Version) -> Result<Option<Release>> {
     let Some(asset) = asset_name() else { return Ok(None) };
-    let url = format!("{}/repos/{repo}/releases/latest", api_base());
+    let url = format!("{api}/repos/{repo}/releases/latest");
     match crate::thunderstore::agent().get(&url).set("Accept", "application/vnd.github+json").call() {
         Ok(resp) => parse_release(&resp.into_string()?, current, asset),
         // no release published yet (or the repository is not public)
@@ -184,7 +191,15 @@ pub fn replace_exe(exe: &Path, new_exe: &[u8]) -> Result<()> {
 }
 
 /// Downloads, verifies and installs `release`. `progress(done, total)` is called while downloading.
-pub fn install(release: &Release, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+pub fn install(release: &Release, progress: impl FnMut(u64, u64)) -> Result<()> {
+    let exe = fsutil::real_path(&std::env::current_exe()?);
+    install_to(release, &exe, progress)?;
+    record_installed_version(&exe, &release.version.to_string());
+    Ok(())
+}
+
+/// [`install`] in place of the executable `exe` (no registry entry is touched).
+pub(crate) fn install_to(release: &Release, exe: &Path, mut progress: impl FnMut(u64, u64)) -> Result<()> {
     let asset = asset_name().ok_or_else(|| Error::new("Update not installed", "No release build for this platform."))?;
     let sums_url = release.checksums_url.as_deref().ok_or_else(|| Error::new("Update not installed", format!("The release has no {CHECKSUMS}.")))?;
     let resp = crate::thunderstore::agent().get(&release.asset_url).call().map_err(|e| http_error("download", e))?;
@@ -202,15 +217,12 @@ pub fn install(release: &Release, mut progress: impl FnMut(u64, u64)) -> Result<
     }
     let sums = crate::thunderstore::agent().get(sums_url).call().map_err(|e| http_error("checksums", e))?.into_string()?;
     verify(&bytes, &sums, asset)?;
-    let exe = fsutil::real_path(&std::env::current_exe()?);
     // macOS: swap the whole signed .app bundle, a lone binary would not match its signature
-    if let Some(bundle) = app_bundle(&exe) {
+    if let Some(bundle) = app_bundle(exe) {
         return replace_bundle(&bundle, &bytes);
     }
     let new_exe = extract_exe(&bytes, asset)?;
-    replace_exe(&exe, &new_exe)?;
-    record_installed_version(&exe, &release.version.to_string());
-    Ok(())
+    replace_exe(exe, &new_exe)
 }
 
 /// Uninstall entry written by the Windows installer (`installer/kastrel.iss`, AppId + `_is1`).
@@ -233,7 +245,7 @@ fn installed_dir(exe: &Path) -> Option<std::path::PathBuf> {
 #[cfg(windows)]
 fn record_installed_version(exe: &Path, version: &str) {
     use winreg::enums::*;
-    if installed_dir(exe).is_none() {
+    if crate::sandbox::active() || installed_dir(exe).is_none() {
         return;
     }
     if let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(UNINSTALL_KEY, KEY_SET_VALUE) {
@@ -245,11 +257,14 @@ fn record_installed_version(exe: &Path, version: &str) {
 fn record_installed_version(_exe: &Path, _version: &str) {}
 
 /// `/Applications/Kastrel.app` for `/Applications/Kastrel.app/Contents/MacOS/Kastrel` (macOS only).
+#[cfg(target_os = "macos")]
 fn app_bundle(exe: &Path) -> Option<std::path::PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
     exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn app_bundle(_exe: &Path) -> Option<std::path::PathBuf> {
+    None
 }
 
 fn bundle_backup(bundle: &Path) -> std::path::PathBuf {
@@ -257,6 +272,7 @@ fn bundle_backup(bundle: &Path) -> std::path::PathBuf {
 }
 
 /// Unpacks `Kastrel.app` from the release archive next to `bundle` and swaps the two folders.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn replace_bundle(bundle: &Path, archive: &[u8]) -> Result<()> {
     let parent = bundle.parent().ok_or_else(|| Error::new("Update not installed", "The app folder could not be determined."))?;
     let staging = parent.join(".kastrel-update");
@@ -280,12 +296,20 @@ fn replace_bundle(bundle: &Path, archive: &[u8]) -> Result<()> {
 
 /// Removes what an earlier update left next to the executable (or app bundle).
 pub fn cleanup() {
+    if crate::sandbox::active() {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_extension("old"));
-        let _ = std::fs::remove_file(exe.with_extension("new"));
-        if let Some(bundle) = app_bundle(&exe) {
-            let _ = std::fs::remove_dir_all(bundle_backup(&bundle));
-        }
+        cleanup_at(&exe);
+    }
+}
+
+/// [`cleanup`] for the executable `exe`.
+pub(crate) fn cleanup_at(exe: &Path) {
+    let _ = std::fs::remove_file(exe.with_extension("old"));
+    let _ = std::fs::remove_file(exe.with_extension("new"));
+    if let Some(bundle) = app_bundle(exe) {
+        let _ = std::fs::remove_dir_all(bundle_backup(&bundle));
     }
 }
 
@@ -294,93 +318,20 @@ pub const AFTER_UPDATE_ARG: &str = "--after-update";
 
 /// Starts the freshly installed executable; the caller quits afterwards.
 pub fn restart() -> Result<()> {
-    std::process::Command::new(std::env::current_exe()?).arg(AFTER_UPDATE_ARG).spawn()?;
+    if crate::sandbox::active() {
+        return Err(crate::sandbox::refused("Restarting Kastrel"));
+    }
+    restart_command()?.spawn()?;
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    fn release_json(tag: &str, assets: &[&str]) -> String {
-        let assets: Vec<String> = assets.iter().map(|a| format!(r#"{{"name":"{a}","browser_download_url":"https://example.invalid/{a}"}}"#)).collect();
-        format!(r#"{{"tag_name":"{tag}","body":"notes","html_url":"https://example.invalid/r","draft":false,"prerelease":false,"assets":[{}]}}"#, assets.join(","))
-    }
-
-    #[test]
-    fn newer_release_with_asset() {
-        let json = release_json("v0.2.0", &["kastrel-windows-x86_64.zip", CHECKSUMS]);
-        let r = parse_release(&json, Version::new(0, 1, 0), "kastrel-windows-x86_64.zip").unwrap().unwrap();
-        assert_eq!(r.version, Version::new(0, 2, 0));
-        assert_eq!(r.asset_url, "https://example.invalid/kastrel-windows-x86_64.zip");
-        assert_eq!(r.checksums_url.as_deref(), Some("https://example.invalid/SHA256SUMS.txt"));
-    }
-
-    #[test]
-    fn same_or_older_or_missing_asset_is_no_update() {
-        let json = release_json("v0.1.0", &["kastrel-windows-x86_64.zip"]);
-        assert_eq!(parse_release(&json, Version::new(0, 1, 0), "kastrel-windows-x86_64.zip").unwrap(), None);
-        let json = release_json("v0.0.9", &["kastrel-windows-x86_64.zip"]);
-        assert_eq!(parse_release(&json, Version::new(0, 1, 0), "kastrel-windows-x86_64.zip").unwrap(), None);
-        let json = release_json("v9.0.0", &["kastrel-linux-x86_64.tar.gz"]);
-        assert_eq!(parse_release(&json, Version::new(0, 1, 0), "kastrel-windows-x86_64.zip").unwrap(), None);
-        let pre = release_json("v9.0.0", &["kastrel-windows-x86_64.zip"]).replace(r#""prerelease":false"#, r#""prerelease":true"#);
-        assert_eq!(parse_release(&pre, Version::new(0, 1, 0), "kastrel-windows-x86_64.zip").unwrap(), None);
-    }
-
-    #[test]
-    fn checksum_verification() {
-        let data = b"kastrel";
-        let sums = format!("{}  other.zip\n{}  kastrel-windows-x86_64.zip\n", "0".repeat(64), sha256_hex(data));
-        assert!(verify(data, &sums, "kastrel-windows-x86_64.zip").is_ok());
-        assert!(verify(b"tampered", &sums, "kastrel-windows-x86_64.zip").is_err());
-        assert!(verify(data, &sums, "missing.zip").is_err());
-        // `sha256sum --binary` style
-        let star = format!("{} *kastrel-windows-x86_64.zip\n", sha256_hex(data));
-        assert!(verify(data, &star, "kastrel-windows-x86_64.zip").is_ok());
-    }
-
-    #[test]
-    fn extracts_exe_from_zip_and_tar() {
-        let want = exe_in_archive();
-        let mut zip_bytes = Vec::new();
-        {
-            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
-            let o = zip::write::SimpleFileOptions::default();
-            z.start_file("README.txt", o).unwrap();
-            z.write_all(b"readme").unwrap();
-            z.start_file(want, o).unwrap();
-            z.write_all(b"binary").unwrap();
-            z.finish().unwrap();
-        }
-        assert_eq!(extract_exe(&zip_bytes, "x.zip").unwrap(), b"binary");
-
-        let mut tgz = Vec::new();
-        {
-            let gz = flate2::write::GzEncoder::new(&mut tgz, flate2::Compression::fast());
-            let mut t = tar::Builder::new(gz);
-            let mut h = tar::Header::new_gnu();
-            h.set_size(6);
-            h.set_mode(0o755);
-            h.set_cksum();
-            t.append_data(&mut h, want, &b"binary"[..]).unwrap();
-            t.into_inner().unwrap().finish().unwrap();
-        }
-        assert_eq!(extract_exe(&tgz, "x.tar.gz").unwrap(), b"binary");
-        assert!(extract_exe(&zip_bytes[..10], "x.zip").is_err());
-    }
-
-    #[test]
-    fn replaces_exe_and_cleans_up() {
-        let tmp = tempfile::tempdir().unwrap();
-        let exe = tmp.path().join(if cfg!(windows) { "Kastrel.exe" } else { "Kastrel" });
-        std::fs::write(&exe, b"old").unwrap();
-        replace_exe(&exe, b"new").unwrap();
-        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
-        assert!(!exe.with_extension("new").exists());
-        if cfg!(windows) {
-            assert_eq!(std::fs::read(exe.with_extension("old")).unwrap(), b"old");
-        }
-    }
+/// The command [`restart`] runs.
+pub(crate) fn restart_command() -> Result<std::process::Command> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg(AFTER_UPDATE_ARG);
+    Ok(cmd)
 }
+
+#[cfg(test)]
+#[path = "tests/update.rs"]
+mod tests;

@@ -14,7 +14,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::Disableable as _;
 use kastrel_core::deps;
 use kastrel_core::manifest::InstalledMod;
-use kastrel_core::version::Version;
 use kastrel_core::{profile, Error};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -109,17 +108,8 @@ pub fn import_code(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             }
         })
     };
-    {
-        let submit = submit.clone();
-        let sub = window.subscribe(&input, cx, move |_, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                submit(window, cx);
-            } else {
-                window.refresh();
-            }
-        });
-        sub.detach();
-    }
+    // Enter reaches the dialog as its confirm action (see `on_ok` below)
+    window.subscribe(&input, cx, |_, _: &InputEvent, window, _| window.refresh()).detach();
     let first = std::cell::Cell::new(true);
     window.open_dialog(cx, move |d, window, cx| {
         if first.replace(false) {
@@ -127,8 +117,13 @@ pub fn import_code(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
         }
         let valid = kastrel_core::export::is_valid_code(input.read(cx).value().trim());
         let empty = input.read(cx).value().trim().is_empty();
-        let submit = submit.clone();
+        let (submit, on_enter) = (submit.clone(), submit.clone());
         d.w(px(460.))
+            // Enter: import a valid code; a wrong one keeps the dialog open
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
             .title(tr("Import profile from code"))
             .child(
                 div()
@@ -192,8 +187,33 @@ fn import_review_now(ws: Entity<Workspace>, zip: PathBuf, fmt: kastrel_core::exp
         let can = !known.is_empty() && (unknown.is_empty() || acked) && (upd || matches!(check, profile::NameCheck::Valid(_)));
         let (ws2, zip2, fmt2) = (ws.clone(), zip.clone(), fmt.clone());
         let (te, ue) = (target_existing.clone(), update_existing.clone());
+        let ue_menu = update_existing.clone();
         let name2 = name.clone();
+        let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
+            if !can {
+                return;
+            }
+            let target = if *ue.borrow() {
+                te.borrow().clone()
+            } else {
+                match profile::check_name(&name2.read(cx).value(), &ws2.read(cx).profiles) {
+                    profile::NameCheck::Valid(n) => n,
+                    _ => return,
+                }
+            };
+            let update = *ue.borrow();
+            window.close_dialog(cx);
+            let (z, f) = (zip2.clone(), fmt2.clone());
+            ws2.update(cx, |this, cx| this.run_import(z, f, target, update, cx));
+        });
+        let on_enter = submit.clone();
+        let (te, ue) = (target_existing.clone(), ue_menu);
         d.w(px(620.))
+            // Enter imports when everything is in order; otherwise the dialog stays as it is
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
             .title(format!("{} \"{}\"", tr("Import profile"), fmt.profile_name))
             .child(
                 div()
@@ -284,20 +304,7 @@ fn import_review_now(ws: Entity<Workspace>, zip: PathBuf, fmt: kastrel_core::exp
                     .primary()
                     .label(if upd { format!("Update profile: {}", te.borrow()) } else { tr("Import").to_string() })
                     .disabled(!can)
-                    .on_click(move |_, window, cx| {
-                        let target = if *ue.borrow() {
-                            te.borrow().clone()
-                        } else {
-                            match profile::check_name(&name2.read(cx).value(), &ws2.read(cx).profiles) {
-                                profile::NameCheck::Valid(n) => n,
-                                _ => return,
-                            }
-                        };
-                        let update = *ue.borrow();
-                        window.close_dialog(cx);
-                        let (z, f) = (zip2.clone(), fmt2.clone());
-                        ws2.update(cx, |this, cx| this.run_import(z, f, target, update, cx));
-                    })
+                    .on_click(move |_, window, cx| submit(window, cx))
                     .into_any_element(),
             ]))
     });
@@ -334,8 +341,27 @@ pub fn local_import(ws: Entity<Workspace>, path: PathBuf, window: &mut Window, c
             i2.patch = c;
         }
         let (ws2, path2) = (ws.clone(), path.clone());
+        let ok = err.is_none();
+        let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
+            if !ok {
+                return;
+            }
+            window.close_dialog(cx);
+            let (info, path) = (i2.clone(), path2.clone());
+            ws2.update(cx, |this, cx| {
+                this.op(None, move |ctx| kastrel_core::local_import::import(ctx, &path, &info));
+                this.toast(format!("Imported {}", i2.name));
+                cx.notify()
+            });
+        });
+        let on_enter = submit.clone();
         let label = |t: &str| div().text_xs().text_color(p.muted).child(t.to_string());
         d.w(px(520.))
+            // Enter imports when the fields are right; otherwise the dialog stays with what was typed
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
             .title(tr("Import local mod"))
             .child(
                 div()
@@ -359,15 +385,7 @@ pub fn local_import(ws: Entity<Workspace>, path: PathBuf, window: &mut Window, c
                     .primary()
                     .label(tr("Import local mod"))
                     .disabled(err.is_some())
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let (info, path) = (i2.clone(), path2.clone());
-                        ws2.update(cx, |this, cx| {
-                            this.op(None, move |ctx| kastrel_core::local_import::import(ctx, &path, &info));
-                            this.toast(format!("Imported {}", i2.name));
-                            cx.notify()
-                        });
-                    })
+                    .on_click(move |_, window, cx| submit(window, cx))
                     .into_any_element(),
             ]))
     });
@@ -638,18 +656,8 @@ pub fn profile_name(ws: Entity<Workspace>, old: Option<String>, window: &mut Win
             }
         })
     };
-    {
-        let submit = submit.clone();
-        window
-            .subscribe(&input, cx, move |_, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    submit(window, cx)
-                } else {
-                    window.refresh()
-                }
-            })
-            .detach();
-    }
+    // Enter reaches the dialog as its confirm action (see `on_ok` below)
+    window.subscribe(&input, cx, |_, _: &InputEvent, window, _| window.refresh()).detach();
     let first = std::cell::Cell::new(true);
     window.open_dialog(cx, move |d, window, cx| {
         if first.replace(false) {
@@ -659,8 +667,13 @@ pub fn profile_name(ws: Entity<Workspace>, old: Option<String>, window: &mut Win
         let existing: Vec<String> = ws.read(cx).profiles.iter().filter(|p| Some(*p) != old.as_ref()).cloned().collect();
         let check = profile::check_name(&input.read(cx).value(), &existing);
         let valid = matches!(check, profile::NameCheck::Valid(_));
-        let submit = submit.clone();
+        let (submit, on_enter) = (submit.clone(), submit.clone());
         d.w(px(460.))
+            // Enter: create or rename with a valid name; otherwise the dialog stays open
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
             .title(if old.is_some() { tr("Rename profile") } else { tr("Create a profile") })
             .child(
                 div()
@@ -696,12 +709,13 @@ pub fn profile_name(ws: Entity<Workspace>, old: Option<String>, window: &mut Win
     });
 }
 
-pub fn launch_args(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
-    window.defer(cx, move |window, cx| launch_args_now(ws, window, cx));
+/// The launch arguments of the current game, or of the current profile (`level`).
+pub fn launch_args(ws: Entity<Workspace>, level: kastrel_core::settings::Level, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| launch_args_now(ws, level, window, cx));
 }
 
-fn launch_args_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
-    let cur = ws.read(cx).game_settings.launch_parameters.clone();
+fn launch_args_now(ws: Entity<Workspace>, level: kastrel_core::settings::Level, window: &mut Window, cx: &mut App) {
+    let cur = ws.read(cx).value_at(level, kastrel_core::settings::Key::LaunchParameters).0.as_text().to_string();
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Enter arguments")).default_value(cur));
     let first = std::cell::Cell::new(true);
     window.open_dialog(cx, move |d, window, cx| {
@@ -718,8 +732,19 @@ fn launch_args_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             None => (String::new(), String::new()),
         };
         let (ws2, input2) = (ws.clone(), input.clone());
+        let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
+            let v = input2.read(cx).value().to_string();
+            window.close_dialog(cx);
+            ws2.update(cx, |this, cx| this.set_value(level, kastrel_core::settings::Key::LaunchParameters, kastrel_core::settings::Value::Text(v), cx));
+        });
+        let on_enter = submit.clone();
         d.w(px(600.))
-            .title(tr("Set custom launch arguments"))
+            // Enter saves what was typed, as the button does (and does not just close)
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
+            .title(if level == kastrel_core::settings::Level::Profile { tr("Launch arguments of this profile") } else { tr("Set custom launch arguments") })
             .child(
                 div()
                     .flex()
@@ -734,15 +759,7 @@ fn launch_args_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             )
             .footer(footer(vec![
                 close_btn("la-cancel", tr("Cancel")).into_any_element(),
-                Button::new("la-ok").primary().label(tr("Update launch arguments")).on_click(move |_, window, cx| {
-                    let v = input2.read(cx).value().to_string();
-                    window.close_dialog(cx);
-                    ws2.update(cx, |this, cx| {
-                        this.game_settings.launch_parameters = v;
-                        this.save_game_settings();
-                        cx.notify()
-                    });
-                }).into_any_element(),
+                Button::new("la-ok").primary().label(tr("Update launch arguments")).on_click(move |_, window, cx| submit(window, cx)).into_any_element(),
             ]))
     });
 }
@@ -761,8 +778,7 @@ pub fn filters(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                 let seg = |label: &'static str, v: usize, color: Hsla| {
                     let ws = ws.clone();
                     let c = c.clone();
-                    div()
-                        .id(SharedString::from(format!("f-{i}-{v}")))
+                    pressable(SharedString::from(format!("f-{i}-{v}")))
                         .px_2()
                         .py_0p5()
                         .rounded(px(6.))
@@ -899,9 +915,6 @@ fn reset_installation_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut A
     );
 }
 
-#[allow(dead_code)]
-fn _v(_: Version) {}
-
 /// First start: offer to take over r2modman's profiles.
 pub fn r2modman_offer(ws: Entity<Workspace>, count: usize, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |d, _, cx| {
@@ -951,8 +964,7 @@ pub fn emoji_grid(p: &crate::theme::Palette, selected: Option<String>, on_pick: 
         let sel = selected.as_deref() == Some(*e);
         let pick = on_pick.clone();
         let val = e.to_string();
-        div()
-            .id(("emoji", i))
+        pressable(("emoji", i))
             .size(px(34.))
             .rounded(px(8.))
             .flex()
@@ -980,8 +992,8 @@ pub fn share(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             let o = w.ap_share;
             let (w1, w2, w3, w4) = (ws.clone(), ws.clone(), ws.clone(), ws.clone());
             let role_btn = |id: &'static str, label: &'static str, selected: bool| {
-                div()
-                    .id(id)
+                pressable(id)
+                    .selected(selected)
                     .flex_1()
                     .px_3()
                     .py_1p5()
@@ -1035,8 +1047,7 @@ pub fn share(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
         let profile = w.profile.clone();
         let n = w.mods.len();
         let option = |id: &'static str, ic: IconName, title: &'static str, desc: String| {
-            div()
-                .id(id)
+            pressable(id)
                 .flex()
                 .items_center()
                 .gap_4()
@@ -1171,7 +1182,7 @@ fn profile_customize_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut Ap
             .detach();
         })
     };
-    window.open_dialog(cx, move |d, _, cx| {
+    window.open_dialog(cx, move |d, window, cx| {
         let p = pal(cx, &ws);
         let existing: Vec<String> = ws.read(cx).profiles.iter().filter(|x| **x != name).cloned().collect();
         let check = profile::check_name(&input.read(cx).value(), &existing);
@@ -1197,7 +1208,7 @@ fn profile_customize_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .child(crate::crop::view(cs, 592., 380., p.accent))
+                        .child(crate::crop::view(cs, 592., 380., p.accent, window, cx))
                         .child(
                             div()
                                 .flex()
@@ -1236,7 +1247,44 @@ fn profile_customize_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut Ap
                     Button::new("crop-ok").primary().icon(IconName::Check).label(tr("Apply")).on_click(move |_, _, cx| apply(cx)).into_any_element(),
                 ]));
         }
+        let ok = name_ok && !busy.get();
+        let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
+            if !ok {
+                return;
+            }
+            let meta = state2.borrow().clone();
+            let new_name = input2.read(cx).value().trim().to_string();
+            window.close_dialog(cx);
+            let (name, dir) = (name2.clone(), dir2.clone());
+            ws2.update(cx, |this, cx| {
+                if let Err(e) = profile::save_meta(&dir, &meta) {
+                    this.error(e);
+                }
+                this.refresh_profiles();
+                this.meta = meta;
+                if !is_default && new_name != name {
+                    let pdir = this.paths.profiles_dir(&this.folder());
+                    if let profile::NameCheck::Valid(n) = profile::check_name(&new_name, &this.profiles.iter().filter(|x| **x != name).cloned().collect::<Vec<_>>()) {
+                        match profile::rename(&pdir, &name, &n) {
+                            Ok(()) => {
+                                this.record(UndoAction::ProfileRename { game: this.sid(), old: name.clone(), new: n.clone() });
+                                this.refresh_profiles();
+                                this.select_profile(&n, cx);
+                            }
+                            Err(e) => this.error(e),
+                        }
+                    }
+                }
+                cx.notify()
+            });
+        });
+        let on_enter = submit.clone();
         d.w(px(640.))
+            // Enter saves when the name is fine; otherwise the dialog stays with what was entered
+            .on_ok(move |_, window, cx| {
+                on_enter(window, cx);
+                false
+            })
             .title(tr("Customise profile"))
             .child(
                 div()
@@ -1300,34 +1348,7 @@ fn profile_customize_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut Ap
             )
             .footer(footer(vec![
                 close_btn("cu-cancel", tr("Cancel")).into_any_element(),
-                Button::new("cu-ok").primary().label(tr("Save")).disabled(!name_ok || busy.get()).on_click(move |_, window, cx| {
-                    let meta = state2.borrow().clone();
-                    let new_name = input2.read(cx).value().trim().to_string();
-                    window.close_dialog(cx);
-                    let (name, dir) = (name2.clone(), dir2.clone());
-                    ws2.update(cx, |this, cx| {
-                        if let Err(e) = profile::save_meta(&dir, &meta) {
-                            this.error(e);
-                        }
-                        this.refresh_profiles();
-                        this.meta = meta;
-                        if !is_default && new_name != name {
-                            let pdir = this.paths.profiles_dir(&this.folder());
-                            if let profile::NameCheck::Valid(n) = profile::check_name(&new_name, &this.profiles.iter().filter(|x| **x != name).cloned().collect::<Vec<_>>()) {
-                                match profile::rename(&pdir, &name, &n) {
-                                    Ok(()) => {
-                                        this.record(UndoAction::ProfileRename { game: this.sid(), old: name.clone(), new: n.clone() });
-                                        this.refresh_profiles();
-                                        this.select_profile(&n, cx);
-                                    }
-                                    Err(e) => this.error(e),
-                                }
-                            }
-                        }
-                        cx.notify()
-                    });
-                })
-                .into_any_element(),
+                Button::new("cu-ok").primary().label(tr("Save")).disabled(!name_ok || busy.get()).on_click(move |_, window, cx| submit(window, cx)).into_any_element(),
             ]))
     });
 }
@@ -1393,3 +1414,7 @@ fn update_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             ]))
     });
 }
+
+#[cfg(test)]
+#[path = "tests/dialogs.rs"]
+mod tests;

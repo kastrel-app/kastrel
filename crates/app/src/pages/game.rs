@@ -15,6 +15,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::*;
 use kastrel_core::fsutil::human_size;
 use kastrel_core::misc::{self, DriveInfo};
+use kastrel_core::settings::Level;
 use std::path::PathBuf;
 
 impl Workspace {
@@ -72,8 +73,7 @@ impl Workspace {
         let p = self.pal;
         let cur = self.current_page();
         let active = cur == page || (page == Page::Configs && matches!(cur, Page::ConfigEdit(_)));
-        div()
-            .id(id)
+        pressable(id)
             .flex()
             .items_center()
             .gap_2()
@@ -107,8 +107,7 @@ impl Workspace {
         };
         let pct = drive.as_ref().map(|d| if d.total == 0 { 0. } else { (d.total - d.free) as f32 / d.total as f32 * 100. }).unwrap_or(0.);
         let low = drive.as_ref().map(|d| d.free < 5 * 1024 * 1024 * 1024).unwrap_or(false);
-        div()
-            .id("storage-chip")
+        pressable("storage-chip")
             .flex()
             .items_center()
             .gap_2p5()
@@ -128,7 +127,33 @@ impl Workspace {
                     .child(div().text_xs().text_color(p.muted).child(label))
                     .child(div().w_full().min_w(px(150.)).h(px(3.)).rounded_full().bg(p.surface_active).child(div().h_full().rounded_full().w(relative(pct / 100.)).bg(if low { p.warning } else { p.accent }))),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::GameSettings, cx)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_settings(Level::Game, cx);
+                this.set.category = crate::pages::settings::Category::Game;
+            }))
+    }
+
+    /// The gear that opens the settings of the profile shown in the hero.
+    fn settings_gear(&self, id: &'static str, glass: bool, cx: &mut Context<Self>) -> Button {
+        let changed = self.game_settings.overrides.count() + self.profile_overrides.count();
+        Button::new(id)
+            .icon(IconName::Settings)
+            .when(glass, |b| {
+                b.h(px(34.)).w(px(34.)).custom(
+                    gpui_kit::component::button::ButtonCustomVariant::new(cx)
+                        .color(hsla(0., 0., 1., 0.18))
+                        .foreground(hsla(0., 0., 1., 0.95))
+                        .hover(hsla(0., 0., 1., 0.30))
+                        .active(hsla(0., 0., 1., 0.38)),
+                )
+            })
+            .when(!glass, |b| b.ghost())
+            .tooltip(if changed > 0 {
+                format!("{} ({} {})", tr("Settings of this profile"), changed, tr("chosen for this game or profile"))
+            } else {
+                tr("Settings of this profile").to_string()
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(Level::Profile, cx)))
     }
 
     fn profile_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -142,7 +167,12 @@ impl Workspace {
         let profiles_dir = self.paths.profiles_dir(&self.folder());
         let thumbs = self.paths.image_cache().join("thumbs");
         let dim = self.pal.dim;
-        let em = |m: Option<&kastrel_core::profile::ProfileMeta>| m.and_then(|m| m.emoji.clone()).map(|e| format!("{e}  ")).unwrap_or_default();
+        let (accent, track) = (self.pal.accent, self.pal.surface_active);
+        let sid = self.sid();
+        // profiles being imported do not exist yet: shown below the others until they do
+        let mut importing: Vec<String> = self.jobs.iter().filter(|j| j.active() && j.game == sid && !profiles.contains(&j.profile)).map(|j| j.profile.clone()).collect();
+        importing.dedup();
+        let em =|m: Option<&kastrel_core::profile::ProfileMeta>| m.and_then(|m| m.emoji.clone()).map(|e| format!("{e}  ")).unwrap_or_default();
         let cur_label = format!("{}{}  ·  {}", em(Some(&self.meta)), cur, plural(n, "mod"));
         Button::new("profile-switch")
             .h(px(34.))
@@ -170,22 +200,55 @@ impl Workspace {
                     let played = playtimes.get(pr).copied().unwrap_or(0);
                     let count = if played > 0 { format!("{} · {}", plural(c, "mod"), played_text(played)) } else { plural(c, "mod") };
                     let label = pr.clone();
+                    let (ws_r, sid_r) = (ws.clone(), sid.clone());
                     menu = menu.item(
-                        PopupMenuItem::element(move |_, _| {
+                        PopupMenuItem::element(move |_, cx| {
+                            // read on every frame, so the bar moves while the menu is open
+                            let prog = ws_r.read(cx).progress_of(&sid_r, Some(&label));
                             div()
                                 .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().map(|d| match (&logo, &emoji) {
-                                    (Some(i), _) => d.child(img(i.clone()).size(px(19.)).object_fit(ObjectFit::Contain)),
-                                    (None, Some(e)) => d.text_size(px(13.)).child(e.clone()),
-                                    _ => d,
-                                }))
-                                .child(div().child(label.clone()))
-                                .child(div().text_xs().text_color(dim).child(count.clone()))
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().map(|d| match (&logo, &emoji) {
+                                            (Some(i), _) => d.child(img(i.clone()).size(px(19.)).object_fit(ObjectFit::Contain)),
+                                            (None, Some(e)) => d.text_size(px(13.)).child(e.clone()),
+                                            _ => d,
+                                        }))
+                                        .child(div().child(label.clone()))
+                                        .child(div().text_xs().text_color(if prog.is_some() { accent } else { dim }).child(prog.as_ref().map(|p| p.1.clone()).unwrap_or_else(|| count.clone()))),
+                                )
+                                .when_some(prog.map(|p| p.0), |d, pct| d.child(mini_bar(pct, accent, track)))
                         })
                         .checked(*pr == cur)
                         .on_click(move |_, _, cx| ws.update(cx, |this, cx| this.select_profile(&name, cx))),
+                    );
+                }
+                for name in &importing {
+                    let (ws_r, sid_r, label) = (ws.clone(), sid.clone(), name.clone());
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            let prog = ws_r.read(cx).progress_of(&sid_r, Some(&label));
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(icon(IconName::Download).size_3p5().text_color(accent)))
+                                        .child(div().child(label.clone()))
+                                        .child(div().text_xs().text_color(accent).child(prog.as_ref().map(|p| p.1.clone()).unwrap_or_else(|| tr("Importing…").to_string()))),
+                                )
+                                .child(mini_bar(prog.map(|p| p.0).unwrap_or(0.), accent, track))
+                        })
+                        .disabled(true),
                     );
                 }
                 let is_default = cur == kastrel_core::profile::DEFAULT;
@@ -315,7 +378,33 @@ impl Workspace {
         // responsive: drop the least important pieces first as the content area gets narrower
         let cw = self.content_width(window);
         let show_chip = cw >= 1220.;
-        let show_pills = cw >= 1000.;
+        // the pills next to the profile: only those that fit whole in the row's free space,
+        // time played first, then the store, then the mod loader; shown in their usual order
+        let pills: Vec<String> = {
+            let free = self.hero_row_w.get() - self.hero_switch_w.get() - 8.;
+            let mut font = window.text_style().font();
+            font.weight = FontWeight::MEDIUM;
+            let width = |s: &str| {
+                let run = TextRun { len: s.len(), font: font.clone(), color: p.text, background_color: None, underline: None, strikethrough: None };
+                // the pill's padding on both sides and the gap before it
+                f32::from(window.text_system().shape_line(SharedString::from(s.to_string()), px(14.), &[run], None).width) + 24. + 8.
+            };
+            let mut wanted = vec![(2, platform.clone()), (3, g.package_loader.clone())];
+            if played > 0 {
+                wanted.insert(0, (4, played_text(played)));
+            }
+            let mut used = 0.;
+            let mut fit: Vec<(i32, String)> = vec![];
+            for (order, text) in wanted {
+                let w = width(&text);
+                if used + w <= free {
+                    used += w;
+                    fit.push((order, text));
+                }
+            }
+            fit.sort_by_key(|f| f.0);
+            fit.into_iter().map(|f| f.1).collect()
+        };
         let share_label = cw >= 820.;
         let compact_play = cw < 720.;
         // tab bar (shares the row with Share/Play once the hero is collapsed)
@@ -361,6 +450,8 @@ impl Workspace {
                             .inset_0()
                             .bg(linear_gradient(180., linear_color_stop(hsla(0., 0., 0., 0.), 0.), linear_color_stop(hsla(0., 0., 0., 0.8), 1.))),
                     )
+                    // the profile's settings, top right
+                    .when(!collapsed, |d| d.child(div().absolute().top(px(14.)).right(px(24.)).opacity(content_opacity).child(self.settings_gear("hero-gear", true, cx))))
                     .when(!collapsed, |d| d.child(
                         div()
                             .absolute()
@@ -385,24 +476,15 @@ impl Workspace {
                                     .child(div().h(px(title_h)).line_height(px(title_h)).text_size(px(30. - 12. * t)).font_weight(FontWeight::BOLD).truncate().child(g.display_name.clone()))
                                     .child(
                                         div()
+                                            .relative()
                                             .h(px(row_h))
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .child(self.profile_switcher(cx))
-                                            .when(show_pills && details_opacity > 0.05, |d| {
-                                                d.child(
-                                                    div()
-                                                        .opacity(details_opacity)
-                                                        .flex_shrink_0()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_2()
-                                                        .child(hero_pill(platform.clone(), p.text))
-                                                        .child(hero_pill(g.package_loader.clone(), p.text))
-                                                        // time played with this profile
-                                                        .when(played > 0, |d| d.child(hero_pill(played_text(played), p.text))),
-                                                )
+                                            .child(measured(&self.hero_row_w))
+                                            .child(div().relative().flex_shrink_0().child(measured(&self.hero_switch_w)).child(self.profile_switcher(cx)))
+                                            .when(!pills.is_empty() && details_opacity > 0.05, |d| {
+                                                d.child(div().opacity(details_opacity).flex_shrink_0().flex().items_center().gap_2().children(pills.iter().map(|t| hero_pill(t.clone(), p.text))))
                                             }),
                                     ),
                             )
@@ -412,6 +494,23 @@ impl Workspace {
                             .child(div().flex_shrink_0().child(self.render_play_button(compact_play, cx))),
                     )),
             )
+            // mods being downloaded or installed into this profile
+            .when_some(self.progress_of(&g.settings_identifier, Some(&self.profile)), |d, (pct, line)| {
+                d.child(
+                    div()
+                        .px_6()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .child(icon(IconName::Download).size_3p5().text_color(p.accent))
+                        .child(div().flex_shrink_0().child(line))
+                        .child(div().flex_1().child(Progress::new("profile-prog").value(pct)))
+                        .child(Button::new("profile-prog-open").xsmall().ghost().label("Downloads").on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Downloads, cx)))),
+                )
+            })
             .when_some(moving, |d, (done, total)| {
                 let pct = if total == 0 { 0. } else { done as f32 / total as f32 * 100. };
                 d.child(
@@ -439,11 +538,10 @@ impl Workspace {
                     .child(self.tab("tab-inst", IconName::Package, tr("Installed"), Page::Installed, Some(if outdated > 0 { format!("{} · {}↑", self.mods.len(), outdated) } else { self.mods.len().to_string() }), (tab_icons, tab_badges), cx))
                     .child(self.tab("tab-browse", IconName::Compass, tr("Browse"), Page::Browse, (n_online > 0).then(|| fmt_count(n_online as u64)), (tab_icons, tab_badges), cx))
                     .child(self.tab("tab-cfg", IconName::FileCog, tr("Config editor"), Page::Configs, None, (tab_icons, tab_badges), cx))
-                    .child(self.tab("tab-gset", IconName::SlidersHorizontal, tr("Game settings"), Page::GameSettings, None, (tab_icons, tab_badges), cx))
                     .when(collapsed, |d| {
                         let fade = ((t - 0.62) / 0.38).clamp(0., 1.);
                         d.child(div().flex_1())
-                            .child(div().opacity(fade).flex_shrink_0().flex().items_center().gap_2().when(ap_on, |d| d.child(Button::new("ap-bar").ghost().icon(IconName::Globe).tooltip(if ap_ready { tr("Open the Archipelago companion window") } else { tr("Enter the Archipelago connection for this profile") }).on_click(cx.listener(move |this, _, window, cx| if ap_ready { this.open_companion(cx) } else { crate::archipelago::dialog(cx.entity(), window, cx) })))).when(bar_share, |d| d.child(Button::new("share").ghost().icon(IconName::Share2).tooltip(tr("Share this profile as a code or file")).on_click(cx.listener(|_, _, window, cx| crate::dialogs::share(cx.entity(), window, cx))))).child(self.render_play_button(bar_compact_play, cx)))
+                            .child(div().opacity(fade).flex_shrink_0().flex().items_center().gap_2().child(self.settings_gear("bar-gear", false, cx)).when(ap_on, |d| d.child(Button::new("ap-bar").ghost().icon(IconName::Globe).tooltip(if ap_ready { tr("Open the Archipelago companion window") } else { tr("Enter the Archipelago connection for this profile") }).on_click(cx.listener(move |this, _, window, cx| if ap_ready { this.open_companion(cx) } else { crate::archipelago::dialog(cx.entity(), window, cx) })))).when(bar_share, |d| d.child(Button::new("share").ghost().icon(IconName::Share2).tooltip(tr("Share this profile as a code or file")).on_click(cx.listener(|_, _, window, cx| crate::dialogs::share(cx.entity(), window, cx))))).child(self.render_play_button(bar_compact_play, cx)))
                     }),
             )
     }
@@ -579,6 +677,29 @@ impl Workspace {
     }
 }
 
+/// A thin progress bar for lists (0 to 100).
+fn mini_bar(pct: f32, color: Hsla, track: Hsla) -> Div {
+    div().h(px(3.)).w_full().rounded_full().bg(track).child(div().h_full().rounded_full().w(relative((pct / 100.).clamp(0.02, 1.))).bg(color))
+}
+
+/// Writes the width its parent was laid out with into `cell` (and draws again once when it
+/// changed), for layouts that depend on how much room there is.
+fn measured(cell: &std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
+    let cell = cell.clone();
+    canvas(
+        move |bounds, window, _| {
+            let w = f32::from(bounds.size.width);
+            if (cell.get() - w).abs() > 0.5 {
+                cell.set(w);
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Info pill in the hero row; same height, radius and glass fill as the profile dropdown next to it.
 fn hero_pill(text: impl Into<SharedString>, fg: Hsla) -> Div {
     div()
@@ -593,3 +714,7 @@ fn hero_pill(text: impl Into<SharedString>, fg: Hsla) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
 }
+
+#[cfg(test)]
+#[path = "../tests/game.rs"]
+mod tests;

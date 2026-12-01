@@ -13,9 +13,33 @@ Tests:
 
 ```powershell
 cargo test -p kastrel-core                                        # unit tests
-cargo test -p kastrel                                             # app tests (translations)
+cargo test -p kastrel                                             # app tests (headless UI, ~10 min)
 cargo test -p kastrel-core --test live -- --ignored --nocapture   # live test against Thunderstore
 ```
+
+Coverage (needs `cargo install cargo-llvm-cov` and `rustup component add llvm-tools-preview`); test code is left out of the count:
+
+```powershell
+cargo llvm-cov --workspace --no-fail-fast --summary-only --fail-under-lines 95 --ignore-filename-regex "([\\/]tests[\\/]|[\\/]examples[\\/])"
+```
+
+The `Release` workflow runs exactly this on Windows and publishes nothing if a test fails or the lines covered drop below 95 %. Linux and macOS run the core tests; the app tests are only run on Windows so far.
+
+How the tests are built:
+
+- Test code lives in `src/tests/` of each crate. A module pulls in its own tests with `#[cfg(test)] #[path = "tests/x.rs"] mod tests;`, so they can reach private items and still stay out of the coverage count.
+- `kastrel_core::sandbox` keeps tests from reaching outside:
+  - no network except servers on 127.0.0.1;
+  - a harmless `cmd /C exit` in place of a game or Steam;
+  - no registry writes, no file manager;
+  - an `%APPDATA%` of the test's own, and no games found on the machine.
+  
+  The app's fake hotkeys and missing tray icon follow it too. Every app test fixture turns it on.
+- The app's UI tests run headless with gpui-kit's `test-support`.
+  - `tests/harness.rs` builds a made-up app folder: a game, profiles, a package list and a filled download cache.
+  - `tests/crawl.rs` clicks every control a view shows, and everything those clicks open.
+- Anything clickable has to be a real control, so it is announced, reachable with Tab and pressed with Enter/Space. For areas like cards and rows that is `widgets::pressable(id)`. The crawler finds controls the way assistive technology does; it never clicks by coordinates.
+- Don't `use gpui_kit::*;` in a test module. It brings in a `test` macro that breaks `#[test]`.
 
 ## Windows installer
 `installer/kastrel.iss` is an Inno Setup 6 script. It installs for the current user into `%LOCALAPPDATA%\Programs\Kastrel`, so the built-in updater can replace `Kastrel.exe` without admin rights. To build it locally:

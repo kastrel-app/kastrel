@@ -60,12 +60,73 @@ pub(super) struct Overlay {
 /// The overlay's settings changed (place, size, how see-through, pinned): to be saved.
 pub struct OverlayChanged(pub OverlaySettings);
 
+/// The calls into Windows that the overlay, the DeathLink note and the overlay key make, in
+/// one place. Kastrel always uses [`WINDOWS`]; tests put a desktop of their own in its place
+/// (with [`use_desk`]), so the overlay's decisions run without real windows.
+#[derive(Clone, Copy)]
+pub(crate) struct Desk {
+    pub hwnd: fn(&Window) -> Option<win::HWND>,
+    pub foreground: fn() -> Option<win::HWND>,
+    pub pid_of: fn(win::HWND) -> u32,
+    pub scale_of: fn(win::HWND) -> f32,
+    pub client_rect: fn(win::HWND) -> Option<win::Rect>,
+    pub window_rect: fn(win::HWND) -> Option<win::Rect>,
+    pub monitor_of: fn(win::HWND) -> Option<win::Rect>,
+    pub main_window_of: fn(&[u32]) -> Option<win::HWND>,
+    pub place: fn(win::HWND, win::Rect),
+    pub set_click_through: fn(win::HWND, bool),
+    pub activate: fn(win::HWND),
+    pub hide: fn(win::HWND),
+    pub show_inactive: fn(win::HWND),
+    pub give_back: fn(win::HWND),
+    pub no_frame: fn(win::HWND),
+    pub follow: fn(win::HWND, win::HWND, Box<dyn Fn(win::Rect) -> win::Rect + Send>) -> Option<win::Follower>,
+    /// The window the overlay demo lies over (debug builds), see [`demo_game`].
+    pub demo_game: fn() -> Option<win::HWND>,
+}
+
+/// The real desktop.
+pub(crate) const WINDOWS: Desk = Desk {
+    hwnd: win::hwnd,
+    foreground: win::foreground,
+    pid_of: win::pid_of,
+    scale_of: win::scale_of,
+    client_rect: win::client_rect,
+    window_rect: win::window_rect,
+    monitor_of: win::monitor_of,
+    main_window_of: win::main_window_of,
+    place: win::place,
+    set_click_through: win::set_click_through,
+    activate: win::activate,
+    hide: win::hide,
+    show_inactive: win::show_inactive,
+    give_back: win::give_back,
+    no_frame: win::no_frame,
+    follow: win::Follower::start,
+    demo_game,
+};
+
+thread_local! {
+    static DESK: std::cell::Cell<&'static Desk> = const { std::cell::Cell::new(&WINDOWS) };
+}
+
+/// The desktop the overlay works on.
+pub(crate) fn desk() -> &'static Desk {
+    DESK.with(|d| d.get())
+}
+
+/// Tests: work on `d` instead of the real desktop, on this thread.
+#[cfg(test)]
+pub(crate) fn use_desk(d: &'static Desk) {
+    DESK.with(|c| c.set(d));
+}
+
 impl EventEmitter<OverlayChanged> for Companion {}
 
 /// Gap between the cards and the edges of the game's window, in layout pixels.
 const SIDE_GAP: f32 = 12.;
 /// Widths of the main card and the chat card in the side layout.
-const MAIN_W: f32 = 552.;
+pub(super) const MAIN_W: f32 = 552.;
 const CHAT_W: f32 = 420.;
 /// From this width of the game's window on, the chat has a column of its own.
 pub(super) const TWO_COLUMNS: f32 = MAIN_W + CHAT_W + 3. * SIDE_GAP + 160.;
@@ -98,10 +159,11 @@ impl Companion {
     /// overlays. Unknown: it goes over whatever window is in front.
     pub fn overlay_hotkey(&mut self, games: Option<Vec<u32>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(h) = self.overlay_hwnd(window) else { return };
-        let front = win::foreground();
+        let d = desk();
+        let front = (d.foreground)();
         if front != Some(h) {
             if let Some(pids) = &games {
-                if !front.is_some_and(|f| pids.contains(&win::pid_of(f))) {
+                if !front.is_some_and(|f| pids.contains(&(d.pid_of)(f))) {
                     return;
                 }
             }
@@ -122,7 +184,7 @@ impl Companion {
     fn overlay_hwnd(&mut self, window: &Window) -> Option<win::HWND> {
         let o = self.overlay.as_mut()?;
         if o.hwnd.is_none() {
-            o.hwnd = win::hwnd(window);
+            o.hwnd = (desk().hwnd)(window);
         }
         o.hwnd
     }
@@ -131,19 +193,20 @@ impl Companion {
     /// on the window in front (the game) and follows that from now on.
     fn overlay_show(&mut self, place: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(h) = self.overlay_hwnd(window) else { return };
+        let d = desk();
         let mut rect = None;
         if let Some(o) = self.overlay.as_mut() {
             if place {
                 // never one of Kastrel's own windows
-                o.give_back = win::foreground().filter(|f| *f != h && win::pid_of(*f) != std::process::id());
-                let scale = win::scale_of(h);
+                o.give_back = (d.demo_game)().or_else(d.foreground).filter(|f| *f != h && (d.pid_of)(*f) != std::process::id());
+                let scale = (d.scale_of)(h);
                 rect = area_of(o, h).map(|a| bounds(&o.prefs, a, scale));
                 // from now on it moves with the game's window, hides while another program
                 // is in front and comes back with the game
                 o.follower = None;
                 if let Some(game) = o.give_back {
                     let shared = o.shared.clone();
-                    o.follower = win::Follower::start(game, h, Box::new(move |inside| bounds(&shared.lock().unwrap_or_else(|e| e.into_inner()), inside, scale)));
+                    o.follower = (d.follow)(game, h, Box::new(move |inside| bounds(&shared.lock().unwrap_or_else(|e| e.into_inner()), inside, scale)));
                 }
             }
             if o.mode != Mode::Pinned {
@@ -160,10 +223,10 @@ impl Companion {
         // misses its new size
         cx.spawn(async move |_, _| {
             if let Some(r) = rect {
-                win::place(h, r);
+                (d.place)(h, r);
             }
-            win::set_click_through(h, false);
-            win::activate(h);
+            (d.set_click_through)(h, false);
+            (d.activate)(h);
         })
         .detach();
         window.focus(&self.focus, cx);
@@ -178,11 +241,12 @@ impl Companion {
     fn overlay_leave(&mut self, give_back: bool, cx: &mut Context<Self>) {
         let Some(o) = self.overlay.as_mut() else { return };
         let Some(h) = o.hwnd else { return };
+        let d = desk();
         remember_place(o, h);
         let game = o.give_back;
         if o.prefs.pinned {
             o.mode = Mode::Pinned;
-            win::set_click_through(h, true);
+            (d.set_click_through)(h, true);
         } else {
             o.mode = Mode::Hidden;
             // stop following first, or the game coming to the front would show it again
@@ -191,13 +255,13 @@ impl Companion {
             // slide out to the right; the game gets mouse and keyboard back at once
             o.slide = (o.slide.0 + 1, false);
             let seq = o.slide.0;
-            win::set_click_through(h, true);
+            (d.set_click_through)(h, true);
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SLIDE_OUT).await;
                 let _ = this.update(cx, |this, cx| {
                     // not called up again meanwhile
                     if this.overlay.as_ref().is_some_and(|o| o.mode == Mode::Hidden && o.slide.0 == seq) {
-                        win::hide(h);
+                        (d.hide)(h);
                         this._watch = None;
                         this.detail = None;
                         this.back.clear();
@@ -208,7 +272,7 @@ impl Companion {
             .detach();
         }
         if let (true, Some(g)) = (give_back, game) {
-            win::give_back(g);
+            (d.give_back)(g);
         }
         let prefs = o.prefs.clone();
         cx.emit(OverlayChanged(prefs));
@@ -237,16 +301,17 @@ impl Companion {
         if o.mode != Mode::Hidden {
             return;
         }
-        let Some(inside) = win::client_rect(game) else { return };
-        let scale = win::scale_of(h);
+        let d = desk();
+        let Some(inside) = (d.client_rect)(game) else { return };
+        let scale = (d.scale_of)(h);
         o.mode = Mode::Hint;
         o.give_back = Some(game);
-        o.follower = win::Follower::start(game, h, Box::new(move |inside| hint_bounds(inside, scale)));
+        o.follower = (d.follow)(game, h, Box::new(move |inside| hint_bounds(inside, scale)));
         let rect = hint_bounds(inside, scale);
         cx.spawn(async move |this, cx| {
-            win::place(h, rect);
-            win::set_click_through(h, true);
-            win::show_inactive(h);
+            (d.place)(h, rect);
+            (d.set_click_through)(h, true);
+            (d.show_inactive)(h);
             cx.background_executor().timer(Duration::from_secs(8)).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(o) = this.overlay.as_mut() else { return };
@@ -255,7 +320,7 @@ impl Companion {
                     o.mode = Mode::Hidden;
                     o.follower = None;
                     o.give_back = None;
-                    win::hide(h);
+                    (d.hide)(h);
                     cx.notify();
                 }
             });
@@ -305,7 +370,8 @@ impl Companion {
         if o.mode != Mode::Active {
             return;
         }
-        let now = (o.give_back.and_then(win::client_rect), win::window_rect(h));
+        let d = desk();
+        let now = (o.give_back.and_then(d.client_rect), (d.window_rect)(h));
         if let Some(before) = o.last {
             // the game stood still and the overlay moved: that was the user
             if before.0 == now.0 && before.1 != now.1 {
@@ -313,7 +379,7 @@ impl Companion {
             }
         }
         o.last = Some(now);
-        let elsewhere = win::foreground().is_some_and(|f| f != h);
+        let elsewhere = (d.foreground)().is_some_and(|f| f != h);
         o.away = if elsewhere && o.shown_at.elapsed() > Duration::from_millis(500) { o.away.saturating_add(1) } else { 0 };
         if o.away >= 2 {
             self.overlay_leave(false, cx);
@@ -332,8 +398,9 @@ impl Companion {
         }
         *o.shared.lock().unwrap_or_else(|e| e.into_inner()) = o.prefs.clone();
         if o.prefs.layout != layout {
-            if let Some(r) = area_of(o, h).map(|a| bounds(&o.prefs, a, win::scale_of(h))) {
-                cx.spawn(async move |_, _| win::place(h, r)).detach();
+            let d = desk();
+            if let Some(r) = area_of(o, h).map(|a| bounds(&o.prefs, a, (d.scale_of)(h))) {
+                cx.spawn(async move |_, _| (d.place)(h, r)).detach();
             }
         }
         let prefs = o.prefs.clone();
@@ -399,8 +466,11 @@ impl Companion {
         let (roll, main_t, chat_t) = if entering { ((0, 260), (110, 320), (200, 320)) } else { ((120, 200), (60, 180), (0, 180)) };
         // see-through at the left, a long fade that only turns fully black at the right edge,
         // behind the cards
-        let backdrop = div()
-            .id("ov-backdrop")
+        // a click on it goes back to the game (the X and the key do the same for the keyboard)
+        let backdrop = pressable("ov-backdrop")
+            .accessibility_label(tr("Hide"))
+            .tab_stop(false)
+            .disabled(!active)
             .absolute()
             .top_0()
             .bottom_0()
@@ -408,7 +478,7 @@ impl Companion {
             .w(px(width))
             .overflow_hidden()
             .child(div().absolute().top_0().bottom_0().right_0().w(px(width)).bg(linear_gradient(90., linear_color_stop(hsla(0., 0., 0., 0.), 0.), linear_color_stop(hsla(0., 0., 0., 0.92), 1.))))
-            .when(active, |d| d.on_click(cx.listener(|this, _, _, cx| this.overlay_leave(true, cx))))
+            .on_click(cx.listener(|this, _, _, cx| this.overlay_leave(true, cx)))
             .with_animation((if entering { "ov-roll-in" } else { "ov-roll-out" }, seq), staged(roll), move |el, t| el.w(px(width * shown(t))).opacity(opacity));
         let fly = move |card: Div, id: &'static str, timing: (u64, u64)| {
             card.relative().h_full().with_animation((id, seq), staged(timing), move |el, t| {
@@ -470,11 +540,12 @@ impl Companion {
 
     /// The arrow between the chat and the main card that folds the chat in and out; with a
     /// dot while the chat is folded in and new messages came.
-    fn overlay_chat_arrow(&self, unread: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn overlay_chat_arrow(&self, unread: usize, cx: &mut Context<Self>) -> gpui_kit::base::Button {
         let p = self.pal;
         let open = self.overlay.as_ref().is_some_and(|o| o.prefs.chat_open);
-        div()
-            .id("ov-chat-arrow")
+        pressable("ov-chat-arrow")
+            .accessibility_label(if open { tr("Fold the chat in") } else { tr("Show the chat") })
+            .selected(open)
             .occlude()
             .absolute()
             .top_1_2()
@@ -513,8 +584,9 @@ impl Companion {
         let p = self.pal;
         let white = |a: f32| hsla(0., 0., 1., a);
         let tool = |id: &'static str, ic: IconName, on: bool, tip: &'static str| {
-            div()
-                .id(id)
+            pressable(id)
+                .accessibility_label(tip)
+                .selected(on)
                 .size(px(28.))
                 .flex_shrink_0()
                 .rounded(px(8.))
@@ -603,8 +675,14 @@ impl Companion {
 /// What the overlay goes over: the inside of the game's window, or the whole screen when
 /// there is no usable game window (none, or a very small one).
 fn area_of(o: &Overlay, h: win::HWND) -> Option<win::Rect> {
-    let game = o.give_back;
-    game.and_then(win::client_rect).filter(|r| r.width() >= 320 && r.height() >= 240).or_else(|| win::monitor_of(game.unwrap_or(h)))
+    area_in(o.give_back, h)
+}
+
+/// What a window of Kastrel's own over `game` goes over (the overlay, the DeathLink note):
+/// the inside of the game's window, or the whole screen when there is no usable one.
+pub(crate) fn area_in(game: Option<win::HWND>, own: win::HWND) -> Option<win::Rect> {
+    let d = desk();
+    game.and_then(d.client_rect).filter(|r| r.width() >= 320 && r.height() >= 240).or_else(|| (d.monitor_of)(game.unwrap_or(own)))
 }
 
 /// An animation that waits `delay` ms and then runs for `duration` ms, easing out: parts
@@ -652,33 +730,29 @@ fn remember_place(o: &mut Overlay, h: win::HWND) {
     if o.prefs.layout != "compact" {
         return;
     }
-    let (Some(r), Some(screen)) = (win::window_rect(h), area_of(o, h)) else { return };
-    let scale = win::scale_of(h);
+    let d = desk();
+    let (Some(r), Some(screen)) = ((d.window_rect)(h), area_of(o, h)) else { return };
+    let scale = (d.scale_of)(h);
     o.prefs.right = ((screen.right - r.right) as f32 / scale).round().max(0.) as i32;
     o.prefs.top = ((r.top - screen.top) as f32 / scale).round().max(0.) as i32;
     *o.shared.lock().unwrap_or_else(|e| e.into_inner()) = o.prefs.clone();
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{bounds, win, OverlaySettings};
+#[path = "../tests/overlay.rs"]
+mod tests;
 
-    #[test]
-    fn the_overlay_stays_in_the_games_window() {
-        let game = win::Rect { left: 1920, top: 40, right: 3840, bottom: 1080 };
-        let mut prefs = OverlaySettings::default();
-        // by default it covers the whole game's window, with the cards at the right
-        assert_eq!(bounds(&prefs, game, 1.), game);
-        // a remembered place of the small panel does not move it
-        prefs.right = 5000;
-        assert_eq!(bounds(&prefs, game, 1.5), game);
-        prefs = OverlaySettings { layout: "compact".into(), right: 24, top: 24, ..prefs };
-        let r = bounds(&prefs, game, 1.);
-        assert_eq!((r.right, r.top, r.width(), r.height()), (3840 - 24, 64, 460, 760));
-        prefs.top = 5000;
-        let r = bounds(&prefs, game, 1.);
-        assert!(r.top >= game.top && r.bottom <= game.bottom, "{r:?}");
-        prefs.layout = "full".into();
-        assert_eq!(bounds(&prefs, game, 1.), game);
-    }
+/// Debug builds on Windows: the window the overlay demo lies over, named by its title in
+/// `KASTREL_OVERLAY_ON` (a stand-in for the game in screenshots). Otherwise: none.
+#[cfg(all(debug_assertions, windows))]
+fn demo_game() -> Option<win::HWND> {
+    let title = std::env::var("KASTREL_OVERLAY_ON").ok().filter(|t| !t.is_empty())?;
+    let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+    let h = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    (!h.is_null()).then_some(h)
+}
+
+#[cfg(not(all(debug_assertions, windows)))]
+fn demo_game() -> Option<win::HWND> {
+    None
 }

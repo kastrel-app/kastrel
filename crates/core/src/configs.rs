@@ -53,3 +53,7 @@ fn make(profile: &Path, f: &Path) -> ConfigFile {
         size: md.map(|m| m.len()).unwrap_or(0),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/configs.rs"]
+mod tests;

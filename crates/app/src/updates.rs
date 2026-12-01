@@ -16,7 +16,7 @@ const CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
 impl Workspace {
     /// Automatic check on start, at most once a day and only for release builds.
     pub fn check_updates_if_due(&mut self) {
-        if update::repo().is_none() || !self.settings.check_updates {
+        if self.update_repo.is_none() || !self.settings.check_updates {
             return;
         }
         if chrono::Utc::now().timestamp() - self.settings.last_update_check < CHECK_INTERVAL_SECS {
@@ -26,7 +26,7 @@ impl Workspace {
     }
 
     pub fn check_for_update(&mut self, manual: bool) {
-        let Some(repo) = update::repo() else { return };
+        let Some(repo) = self.update_repo else { return };
         if matches!(self.update, UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)) {
             return;
         }
