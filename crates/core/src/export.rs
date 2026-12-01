@@ -144,6 +144,20 @@ pub fn build_r2z_with(profile: &Path, profile_name: &str, dest: &Path, share: Op
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)?;
     }
+    // written next to the target and moved there when complete: a failed export leaves no
+    // half file that looks like one
+    let mut part = dest.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let written = write_r2z(profile, &part, &fmt, &ap, share).and_then(|()| Ok(std::fs::rename(&part, dest)?));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written?;
+    Ok(std::fs::metadata(dest)?.len())
+}
+
+fn write_r2z(profile: &Path, dest: &Path, fmt: &ExportFormat, ap: &crate::archipelago::ApProfile, share: Option<crate::archipelago::Share>) -> Result<()> {
     let f = std::fs::File::create(dest)?;
     let mut zw = zip::ZipWriter::new(f);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -157,7 +171,7 @@ pub fn build_r2z_with(profile: &Path, profile_name: &str, dest: &Path, share: Op
             zw.start_file(format!("config/{rel}"), opts)?;
             // Archipelago connection data (address, slot, password) only leaves with `share`
             let private = recipes.recipes.iter().filter_map(|r| r.config.as_ref()).any(|c| c.file.eq_ignore_ascii_case(&format!("BepInEx/config/{rel}")));
-            let redacted = if private { std::fs::read_to_string(&f).ok().and_then(|t| crate::archipelago::redact_for_export(&format!("BepInEx/config/{rel}"), &t, &recipes, share.map(|s| (&ap, s)))) } else { None };
+            let redacted = if private { std::fs::read_to_string(&f).ok().and_then(|t| crate::archipelago::redact_for_export(&format!("BepInEx/config/{rel}"), &t, &recipes, share.map(|s| (ap, s)))) } else { None };
             match redacted {
                 Some(t) => zw.write_all(t.as_bytes())?,
                 None => {
@@ -179,7 +193,7 @@ pub fn build_r2z_with(profile: &Path, profile_name: &str, dest: &Path, share: Op
     }
     if let Some(share) = share {
         zw.start_file(crate::archipelago::SHARE_FILE, opts)?;
-        zw.write_all(crate::archipelago::shared_json(&ap, share).as_bytes())?;
+        zw.write_all(crate::archipelago::shared_json(ap, share).as_bytes())?;
     }
     for f in export_file_list(profile) {
         // r2modman writes OS separators here; we use forward slashes (both are accepted on import)
@@ -189,7 +203,7 @@ pub fn build_r2z_with(profile: &Path, profile_name: &str, dest: &Path, share: Op
         std::io::copy(&mut r, &mut zw)?;
     }
     zw.finish()?;
-    Ok(std::fs::metadata(dest)?.len())
+    Ok(())
 }
 
 /// Upload an r2z as profile code, returns the code.

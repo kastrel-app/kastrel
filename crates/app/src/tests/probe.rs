@@ -54,24 +54,22 @@ fn steady(vcx: &mut VisualTestContext, what: &str, pick: impl Fn(&[ElementSnapsh
         match (now, last) {
             (Some(b), Some(l)) if b == l => return b,
             (None, _) if start.elapsed() > std::time::Duration::from_secs(10) => panic!("no control {what}; there are:\n{}", ids(vcx)),
-            (Some(b), _) if start.elapsed() > std::time::Duration::from_secs(30) => return b,
+            (Some(b), _) if start.elapsed() > std::time::Duration::from_secs(3) => return b,
             _ => {}
         }
         last = now;
         std::thread::sleep(std::time::Duration::from_millis(16));
-        vcx.executor().advance_clock(std::time::Duration::from_millis(16));
         settle(vcx);
     }
 }
 
-/// Waits until nothing in the window moves any more (see [`steady`]), at most 30 seconds.
+/// Waits until nothing in the window moves any more (see [`steady`]), at most 3 seconds.
 pub fn still(vcx: &mut VisualTestContext) {
     let start = std::time::Instant::now();
     let layout = |vcx: &mut VisualTestContext| -> Vec<Bounds<Pixels>> { vcx.update(|window, _| snapshots(window)).iter().filter(|s| s.visible()).map(|s| s.bounds()).collect() };
     let mut last = layout(vcx);
-    while start.elapsed() < std::time::Duration::from_secs(30) {
+    while start.elapsed() < std::time::Duration::from_secs(3) {
         std::thread::sleep(std::time::Duration::from_millis(16));
-        vcx.executor().advance_clock(std::time::Duration::from_millis(16));
         settle(vcx);
         let now = layout(vcx);
         if now == last {

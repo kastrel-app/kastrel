@@ -119,6 +119,13 @@
         write(&p, "BepInEx/config/KastrelTest.cfg", "[Other]\nx = 1\n");
         build_r2z(&p, "P", &out).unwrap();
         assert_eq!(read_entry(&out, "config/KastrelTest.cfg"), "[Other]\nx = 1\n");
+        let part = |dest: &Path| PathBuf::from(format!("{}.part", dest.display()));
+        assert!(!part(&out).exists(), "only the finished file is left");
+        // an export that fails leaves nothing behind, and keeps what was there
+        let taken = tmp.path().join("out").join("taken.r2z");
+        std::fs::create_dir_all(taken.join("inside")).unwrap();
+        assert!(build_r2z(&p, "P", &taken).is_err());
+        assert!(taken.join("inside").is_dir() && !part(&taken).exists());
     }
 
     #[test]
