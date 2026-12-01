@@ -30,7 +30,7 @@ fn menu(vcx: &mut VisualTestContext) -> Vec<(String, Point<Pixels>)> {
 fn the_search_narrows_the_list(cx: &mut TestAppContext) {
     let f = fixture();
     let (ws, mut vcx) = open_browse(&f, cx);
-    vcx.simulate_keystrokes("ctrl-f");
+    vcx.simulate_keystrokes("secondary-f");
     vcx.simulate_input("company");
     settle(&mut vcx);
     vcx.update(|_, cx| assert_eq!(ws.read(cx).browse.filter.search, "company"));

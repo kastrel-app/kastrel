@@ -31,9 +31,28 @@ pub fn already_running_named(name: &str) -> bool {
         false
     }
 }
+/// Elsewhere a lock on a file in the user's config folder plays the mutex: the system drops
+/// it when the process ends, however it ends.
 #[cfg(not(windows))]
-pub fn already_running_named(_name: &str) -> bool {
-    false
+pub fn already_running_named(name: &str) -> bool {
+    use std::sync::Mutex;
+    // the locks this process holds, kept open for its lifetime
+    static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+    let file_name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let dir = kastrel_core::sandbox::config_dir().join("Kastrel");
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{file_name}.lock"))) else {
+        // no lock to be had: better two windows than none
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            HELD.lock().unwrap_or_else(|e| e.into_inner()).push(file);
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(_)) => false,
+    }
 }
 
 /// After an update the new process starts while the old one is still quitting: wait for it

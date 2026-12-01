@@ -61,11 +61,37 @@ pub fn system_locale() -> String {
 }
 
 pub fn tr(s: &'static str) -> &'static str {
-    if german() {
-        DE.get(s).copied().unwrap_or(s)
-    } else {
-        s
+    let text = if german() { DE.get(s).copied().unwrap_or(s) } else { s };
+    if cfg!(target_os = "macos") { mac_text(text) } else { text }
+}
+
+/// [`mac_keys`] of a text, made once per text (there are only so many).
+fn mac_text(s: &'static str) -> &'static str {
+    if !s.contains("Ctrl") && !s.contains("Strg") {
+        return s;
     }
+    static MAC: LazyLock<std::sync::Mutex<HashMap<&'static str, &'static str>>> = LazyLock::new(Default::default);
+    let mut made = MAC.lock().unwrap_or_else(|e| e.into_inner());
+    made.entry(s).or_insert_with(|| Box::leak(mac_keys(s).into_boxed_str()))
+}
+
+/// The shortcuts a text names, as a Mac has them (see `workspace::bind_keys`): ⌘ where
+/// Windows and Linux use Ctrl, ⌘[ and ⌘] to go back and forward, ⌘R to reload, ⌘⌫ to delete.
+pub fn mac_keys(s: &str) -> String {
+    [
+        ("Ctrl+click", "⌘-click"),
+        ("Strg+Klick", "⌘-Klick"),
+        ("Alt+Left/Right", "⌘[ and ⌘]"),
+        ("Alt+Links/Rechts", "⌘[ und ⌘]"),
+        ("F5 refreshes", "⌘R refreshes"),
+        ("F5 aktualisiert", "⌘R aktualisiert"),
+        ("Delete uninstalls", "⌘⌫ uninstalls"),
+        ("Entf deinstalliert", "⌘⌫ deinstalliert"),
+        ("Ctrl+", "⌘"),
+        ("Strg+", "⌘"),
+    ]
+    .iter()
+    .fold(s.to_string(), |t, (from, to)| t.replace(from, to))
 }
 
 static DE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
@@ -957,6 +983,30 @@ mod tests {
         missing.sort();
         missing.dedup();
         assert!(missing.is_empty(), "missing German translations:\n{}", missing.join("\n"));
+    }
+
+    /// On a Mac the texts name the Mac's keys, in both languages.
+    #[test]
+    fn shortcuts_as_a_mac_has_them() {
+        use super::mac_keys;
+        assert_eq!(mac_keys("Undo with Ctrl+Z:"), "Undo with ⌘Z:");
+        assert_eq!(mac_keys("Mit Strg+Z rückgängig machen."), "Mit ⌘Z rückgängig machen.");
+        let help = "Ctrl+F jumps to the search, F5 refreshes, Ctrl+B collapses the sidebar. Alt+Left/Right or the side buttons of your mouse go back and forward.";
+        assert_eq!(mac_keys(help), "⌘F jumps to the search, ⌘R refreshes, ⌘B collapses the sidebar. ⌘[ and ⌘] or the side buttons of your mouse go back and forward.");
+        let de = super::DE["In the installed list, Ctrl+click or Shift+click selects several mods. Ctrl+A selects all, Space switches them on or off, Delete uninstalls. Drag the handle to change the load order, right-click for more."];
+        let mac = mac_keys(de);
+        assert!(mac.contains("⌘-Klick") && mac.contains("⌘A") && mac.contains("⌘⌫ deinstalliert") && !mac.contains("Strg"), "{mac}");
+        // every text that names Ctrl names ⌘ instead
+        for (en, de) in super::DE.iter() {
+            for t in [*en, *de] {
+                let mac = mac_keys(t);
+                assert!(!mac.contains("Ctrl+") && !mac.contains("Strg+"), "{mac}");
+            }
+        }
+        // texts without shortcuts stay as they are
+        assert_eq!(mac_keys("Hold Ctrl, Alt or Shift with it"), "Hold Ctrl, Alt or Shift with it");
+        assert_eq!(super::mac_text("Profiles"), "Profiles");
+        assert!(std::ptr::eq(super::mac_text("Undo with Ctrl+Z:"), super::mac_text("Undo with Ctrl+Z:")), "made once");
     }
 
     #[test]

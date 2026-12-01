@@ -62,20 +62,22 @@ fn rows_are_selected_with_click_ctrl_and_shift(cx: &mut TestAppContext) {
     let f = with_dependency();
     let (ws, mut vcx) = open_installed(&f, cx);
     let (more, lib, gone) = (row(&mut vcx, MORE), row(&mut vcx, LIB), row(&mut vcx, "Gone-Vanished"));
+    // Ctrl, or ⌘ on macOS
+    let add = vcx.update(|_, cx| Modifiers::secondary_key(cx));
     click_with(&mut vcx, more, Modifiers::default(), 1);
     assert_eq!(selected(&mut vcx, &ws), sorted(&[MORE]));
-    click_with(&mut vcx, lib, Modifiers::control(), 1);
+    click_with(&mut vcx, lib, add, 1);
     assert_eq!(selected(&mut vcx, &ws), sorted(&[MORE, LIB]));
-    click_with(&mut vcx, lib, Modifiers::control(), 1);
+    click_with(&mut vcx, lib, add, 1);
     assert_eq!(selected(&mut vcx, &ws), vec![MORE], "Ctrl takes it out again");
     click_with(&mut vcx, gone, Modifiers::shift(), 1);
     assert_eq!(selected(&mut vcx, &ws), sorted(&[LIB, "Gone-Vanished"]), "Shift selects from the last clicked row on");
-    click_with(&mut vcx, more, Modifiers { shift: true, control: true, ..Default::default() }, 1);
+    click_with(&mut vcx, more, Modifiers { shift: true, ..add }, 1);
     // a double click switches the mod
     click_with(&mut vcx, lib, Modifiers::default(), 2);
     assert!(pump(&mut vcx, &ws, |w| w.mods.iter().any(|m| m.name == LIB && m.enabled)));
     // the list's keys: all, none, switch, remove
-    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_keystrokes("secondary-a");
     settle(&mut vcx);
     assert_eq!(selected(&mut vcx, &ws).len(), 4);
     vcx.simulate_keystrokes("escape");
@@ -86,7 +88,7 @@ fn rows_are_selected_with_click_ctrl_and_shift(cx: &mut TestAppContext) {
     assert!(pump(&mut vcx, &ws, |w| w.mods.iter().any(|m| m.name == "Gone-Vanished" && !m.enabled)));
     vcx.simulate_keystrokes("delete");
     assert!(pump(&mut vcx, &ws, |w| !w.mods.iter().any(|m| m.name == "Gone-Vanished")), "one mod goes without asking");
-    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_keystrokes("secondary-a");
     vcx.simulate_keystrokes("delete");
     assert!(pump_window(&mut vcx, dialog_open), "several mods are asked about first");
     let ok = controls(&mut vcx).into_iter().rev().find(|(k, _)| k.ends_with("|Uninstall")).expect("an Uninstall button");

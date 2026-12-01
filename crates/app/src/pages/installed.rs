@@ -160,7 +160,10 @@ impl Workspace {
         self.images.get(&url)
     }
 
-    fn click_mod(&mut self, name: &str, modifiers: Modifiers, visible: &[String]) {
+    /// A click on a mod: alone it selects that one, with Ctrl (⌘ on macOS) it adds or takes it
+    /// away, with Shift it selects from the last one clicked.
+    fn click_mod(&mut self, name: &str, modifiers: Modifiers, visible: &[String], cx: &App) {
+        let add = modifiers.secondary(cx);
         let st = &mut self.inst;
         if modifiers.shift {
             if let Some(a) = &st.anchor {
@@ -168,7 +171,7 @@ impl Workspace {
                 let ib = visible.iter().position(|x| x == name);
                 if let (Some(ia), Some(ib)) = (ia, ib) {
                     let (lo, hi) = (ia.min(ib), ia.max(ib));
-                    if !modifiers.control {
+                    if !add {
                         st.selected.clear();
                     }
                     for n in &visible[lo..=hi] {
@@ -180,7 +183,7 @@ impl Workspace {
                 }
             }
         }
-        if modifiers.control {
+        if add {
             if let Some(i) = st.selected.iter().position(|x| x == name) {
                 st.selected.remove(i);
             } else {
@@ -659,7 +662,7 @@ impl Workspace {
             let n = name.clone();
             move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.list_focus, cx);
-                this.click_mod(&n, ev.modifiers(), &visible_names);
+                this.click_mod(&n, ev.modifiers(), &visible_names, cx);
                 if ev.click_count() == 2 {
                     let en = this.mods.iter().find(|m| m.name == n).map(|m| m.enabled).unwrap_or(true);
                     this.request_toggle(&n, !en, window, cx);

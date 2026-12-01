@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 actions!(kastrel_cfg, [SaveConfig]);
 
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-s", SaveConfig, Some("ConfigEditor"))]);
+    cx.bind_keys([crate::workspace::key("secondary-s", SaveConfig, "ConfigEditor", cx)]);
 }
 
 pub struct Editor {

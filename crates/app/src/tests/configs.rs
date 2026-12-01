@@ -190,7 +190,7 @@ fn editor_changes_every_kind_of_setting(cx: &mut TestAppContext) {
     click(&mut vcx, "cfg-b#0");
     let filter = vcx.update(|_, cx| ws.read(cx).cfg.editor.as_ref().unwrap().filter.clone());
     vcx.update(|window, cx| filter.update(cx, |s, cx| s.focus(window, cx)));
-    vcx.simulate_keystrokes("ctrl-s");
+    vcx.simulate_keystrokes("secondary-s");
     settle(&mut vcx);
     assert!(std::fs::read_to_string(&path).unwrap().contains("Enabled = false"));
     // the action straight away, as the key binding sends it
@@ -235,7 +235,7 @@ fn set_raw(vcx: &mut VisualTestContext, ws: &Entity<Workspace>, text: &str) {
     let raw = vcx.update(|_, cx| ws.read(cx).cfg.editor.as_ref().unwrap().raw.clone());
     vcx.update(|window, cx| raw.update(cx, |s, cx| s.focus(window, cx)));
     settle(vcx);
-    vcx.simulate_keystrokes("ctrl-a backspace");
+    vcx.simulate_keystrokes("secondary-a backspace");
     vcx.simulate_input(text);
     settle(vcx);
 }
@@ -244,7 +244,7 @@ fn set_raw(vcx: &mut VisualTestContext, ws: &Entity<Workspace>, text: &str) {
 fn type_in(vcx: &mut VisualTestContext, input: &Entity<gpui_kit::component::input::InputState>, text: &str) {
     vcx.update(|window, cx| input.update(cx, |s, cx| s.focus(window, cx)));
     settle(vcx);
-    vcx.simulate_keystrokes("ctrl-a backspace");
+    vcx.simulate_keystrokes("secondary-a backspace");
     if !text.is_empty() {
         vcx.simulate_input(text);
     }

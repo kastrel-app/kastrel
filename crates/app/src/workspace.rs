@@ -43,22 +43,40 @@ actions!(
     [Undo, Redo, GoBack, GoForward, SelectAll, DeleteSelected, ToggleSelected, Refresh, FocusSearch, Escape, OpenSettings, ToggleSidebar]
 );
 
+/// A key binding written the way every system reads it: `secondary-` is ⌘ on macOS and Ctrl
+/// elsewhere (`KeyBinding::new` would take it literally).
+pub fn key<A: Action>(keys: &str, action: A, context: &str, cx: &App) -> KeyBinding {
+    let predicate = KeyBindingContextPredicate::parse(context).ok().map(Into::into);
+    KeyBinding::load(keys, Box::new(action), predicate, false, None, cx).unwrap_or_else(|e| panic!("key binding {keys}: {e:?}"))
+}
+
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-z", Undo, Some("Workspace")),
-        KeyBinding::new("ctrl-y", Redo, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-z", Redo, Some("Workspace")),
-        KeyBinding::new("alt-left", GoBack, Some("Workspace")),
-        KeyBinding::new("alt-right", GoForward, Some("Workspace")),
-        KeyBinding::new("ctrl-f", FocusSearch, Some("Workspace")),
-        KeyBinding::new("f5", Refresh, Some("Workspace")),
-        KeyBinding::new("ctrl-,", OpenSettings, Some("Workspace")),
-        KeyBinding::new("ctrl-b", ToggleSidebar, Some("Workspace")),
-        KeyBinding::new("ctrl-a", SelectAll, Some("ModList")),
-        KeyBinding::new("delete", DeleteSelected, Some("ModList")),
-        KeyBinding::new("space", ToggleSelected, Some("ModList")),
-        KeyBinding::new("escape", Escape, Some("ModList")),
-    ]);
+    let mut keys = vec![
+        key("secondary-z", Undo, "Workspace", cx),
+        key("secondary-y", Redo, "Workspace", cx),
+        key("secondary-shift-z", Redo, "Workspace", cx),
+        key("alt-left", GoBack, "Workspace", cx),
+        key("alt-right", GoForward, "Workspace", cx),
+        key("secondary-f", FocusSearch, "Workspace", cx),
+        key("f5", Refresh, "Workspace", cx),
+        key("secondary-,", OpenSettings, "Workspace", cx),
+        key("secondary-b", ToggleSidebar, "Workspace", cx),
+        key("secondary-a", SelectAll, "ModList", cx),
+        key("delete", DeleteSelected, "ModList", cx),
+        key("space", ToggleSelected, "ModList", cx),
+        key("escape", Escape, "ModList", cx),
+    ];
+    // and what Mac users press for the same: back and forward like Finder and Safari, reload,
+    // and deleting with ⌘⌫ (their keyboards have no Delete key)
+    if cx.platform_info().is_mac() {
+        keys.extend([
+            key("cmd-[", GoBack, "Workspace", cx),
+            key("cmd-]", GoForward, "Workspace", cx),
+            key("cmd-r", Refresh, "Workspace", cx),
+            key("cmd-backspace", DeleteSelected, "ModList", cx),
+        ]);
+    }
+    cx.bind_keys(keys);
 }
 
 #[derive(Clone)]

@@ -96,10 +96,10 @@ fn switching_a_mod_off_can_be_undone_and_redone(cx: &mut TestAppContext) {
     vcx.update(|_, cx| ws.update(cx, |w, _| w.set_enabled(vec![more.clone()], false, true)));
     assert!(pump(&mut vcx, &ws, |w| w.undo.len() == 1));
     assert!(pump(&mut vcx, &ws, |_| !dll.exists()), "the mod's files are switched off on disk");
-    vcx.simulate_keystrokes("ctrl-z");
+    vcx.simulate_keystrokes("secondary-z");
     assert!(pump(&mut vcx, &ws, |w| w.redo.len() == 1 && w.mods.iter().any(|m| m.name == "notnotnotswipez-MoreCompany" && m.enabled)));
     assert!(pump(&mut vcx, &ws, |_| dll.exists()));
-    vcx.simulate_keystrokes("ctrl-y");
+    vcx.simulate_keystrokes("secondary-y");
     assert!(pump(&mut vcx, &ws, |w| w.mods.iter().any(|m| m.name == "notnotnotswipez-MoreCompany" && !m.enabled)));
     // the loader cannot be switched off, and a mod already off stays as it is
     let undo = vcx.update(|_, cx| ws.read(cx).undo.len());
@@ -118,7 +118,7 @@ fn removing_and_reordering_can_be_undone(cx: &mut TestAppContext) {
     vcx.update(|_, cx| ws.update(cx, |w, _| w.reorder(order.clone(), true)));
     assert!(pump(&mut vcx, &ws, |w| w.undo.len() == 1));
     assert_eq!(names(&mut vcx), order);
-    vcx.simulate_keystrokes("ctrl-z");
+    vcx.simulate_keystrokes("secondary-z");
     assert!(pump(&mut vcx, &ws, |w| w.redo.len() == 1));
     assert_eq!(names(&mut vcx), before);
     // the same order again changes nothing
@@ -127,10 +127,10 @@ fn removing_and_reordering_can_be_undone(cx: &mut TestAppContext) {
 
     vcx.update(|_, cx| ws.update(cx, |w, _| w.uninstall(vec!["notnotnotswipez-MoreCompany".into()])));
     assert!(pump(&mut vcx, &ws, |w| w.undo.len() == 1 && !w.mods.iter().any(|m| m.name == "notnotnotswipez-MoreCompany")));
-    vcx.simulate_keystrokes("ctrl-z");
+    vcx.simulate_keystrokes("secondary-z");
     assert!(pump(&mut vcx, &ws, |w| w.mods.iter().any(|m| m.name == "notnotnotswipez-MoreCompany")), "the mod came back from the cache");
     assert_eq!(names(&mut vcx), before, "at its old place");
-    vcx.simulate_keystrokes("ctrl-y");
+    vcx.simulate_keystrokes("secondary-y");
     assert!(pump(&mut vcx, &ws, |w| !w.mods.iter().any(|m| m.name == "notnotnotswipez-MoreCompany")));
 }
 
@@ -190,7 +190,7 @@ fn undo_in_another_profile_switches_to_it_first(cx: &mut TestAppContext) {
     assert!(pump(&mut vcx, &ws, |w| w.undo.len() == 1));
     vcx.update(|_, cx| ws.update(cx, |w, cx| w.select_profile("Friends", cx)));
     settle(&mut vcx);
-    vcx.simulate_keystrokes("ctrl-z");
+    vcx.simulate_keystrokes("secondary-z");
     assert!(pump(&mut vcx, &ws, |w| w.profile == "Default" && w.mods.iter().any(|m| m.name == "notnotnotswipez-MoreCompany" && m.enabled)));
 }
 
@@ -268,7 +268,7 @@ fn ctrl_f_searches_on_every_page(cx: &mut TestAppContext) {
             let focus = ws.read(cx).focus.clone();
             window.focus(&focus, cx)
         });
-        vcx.simulate_keystrokes("ctrl-f");
+        vcx.simulate_keystrokes("secondary-f");
         settle(&mut vcx);
     }
     vcx.update(|_, cx| assert!(ws.read(cx).games_search_open, "pages without a search open the games search"));
@@ -397,11 +397,11 @@ fn back_and_forward_go_between_games_and_pages(cx: &mut TestAppContext) {
     assert_eq!(at(&mut vcx).0, "RiskOfRain2");
     // the window's other keys: refresh, the sidebar, the settings
     vcx.simulate_keystrokes("f5");
-    vcx.simulate_keystrokes("ctrl-b");
+    vcx.simulate_keystrokes("secondary-b");
     settle(&mut vcx);
     vcx.update(|_, cx| assert!(ws.read(cx).settings.sidebar_collapsed));
-    vcx.simulate_keystrokes("ctrl-b");
-    vcx.simulate_keystrokes("ctrl-,");
+    vcx.simulate_keystrokes("secondary-b");
+    vcx.simulate_keystrokes("secondary-,");
     settle(&mut vcx);
     vcx.update(|_, cx| assert_eq!(ws.read(cx).current_page(), Page::Settings));
 }

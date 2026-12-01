@@ -146,6 +146,8 @@ fn r2modmans_folder_can_be_shared(cx: &mut TestAppContext) {
     let _ = Page::Settings;
 }
 
+// the overlay and its key exist on Windows only (archipelago::OVERLAY_AVAILABLE)
+#[cfg(windows)]
 #[gpui::test]
 fn the_overlay_key_is_recorded_from_the_keys_pressed(cx: &mut TestAppContext) {
     let f = fixture();
@@ -212,6 +214,8 @@ fn enter_in_the_picker_takes_the_first_thing_found(cx: &mut TestAppContext) {
     }
 }
 
+// the overlay and its key exist on Windows only (archipelago::OVERLAY_AVAILABLE)
+#[cfg(windows)]
 #[gpui::test]
 fn the_key_field_is_clicked_and_typed_into(cx: &mut TestAppContext) {
     let f = fixture();

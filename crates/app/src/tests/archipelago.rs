@@ -64,7 +64,7 @@ fn inputs(vcx: &mut VisualTestContext) -> Vec<Point<Pixels>> {
 
 fn type_into(vcx: &mut VisualTestContext, at: Point<Pixels>, text: &str) {
     click(vcx, at);
-    vcx.simulate_keystrokes("ctrl-a backspace");
+    vcx.simulate_keystrokes("secondary-a backspace");
     vcx.simulate_input(text);
     settle(vcx);
 }
@@ -458,6 +458,8 @@ fn running(w: &Workspace) -> RunningGame {
 
 // ---------------------------------------------------------------------------- overlay
 
+// the overlay and its key exist on Windows only (archipelago::OVERLAY_AVAILABLE)
+#[cfg(windows)]
 #[gpui::test]
 fn the_overlay_key_calls_up_the_overlay_of_the_room(cx: &mut TestAppContext) {
     fake_desktop(Desktop::default());
@@ -530,6 +532,32 @@ fn the_overlay_key_calls_up_the_overlay_of_the_room(cx: &mut TestAppContext) {
     });
 }
 
+/// Elsewhere than on Windows there is no overlay: an overlay chosen (say in settings brought
+/// from a Windows PC) opens the companion as a window, no key is taken, no error is shown,
+/// and the settings offer neither the overlay nor its key.
+#[cfg(not(windows))]
+#[gpui::test]
+fn without_windows_the_companion_is_a_window(cx: &mut TestAppContext) {
+    use kastrel_core::settings::{Key, Level, Value};
+    let f = fixture();
+    let (ws, mut vcx) = open(&f, cx);
+    with(&mut vcx, &ws, |w, _, cx| {
+        w.set_value(Level::App, Key::CompanionForm, Value::Text("overlay".into()), cx);
+        w.save_ap(complete(38281), cx);
+        assert_eq!(w.companion_form(), CompanionForm::Window);
+        w.register_overlay_key();
+        assert!(w.overlay_key.is_none() && w.overlay_key_error.is_none());
+    });
+    with(&mut vcx, &ws, |w, _, cx| {
+        w.open_settings(Level::App, cx);
+        w.set.category = crate::pages::settings::Category::Archipelago;
+    });
+    settle(&mut vcx);
+    assert!(!crate::tests::probe::has(&mut vcx, "ovl-key"), "no key to set");
+}
+
+// the overlay and its key exist on Windows only (archipelago::OVERLAY_AVAILABLE)
+#[cfg(windows)]
 #[gpui::test]
 fn a_key_combination_is_recorded(cx: &mut TestAppContext) {
     let f = fixture();

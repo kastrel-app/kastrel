@@ -63,7 +63,7 @@ fn fill(vcx: &mut VisualTestContext, nth: usize, text: &str) {
     let at = *all.get(nth).unwrap_or_else(|| panic!("only {} fields", all.len()));
     vcx.simulate_click(at, Modifiers::default());
     settle(vcx);
-    vcx.simulate_keystrokes("ctrl-a backspace");
+    vcx.simulate_keystrokes("secondary-a backspace");
     if !text.is_empty() {
         vcx.simulate_input(text);
     }
@@ -72,7 +72,7 @@ fn fill(vcx: &mut VisualTestContext, nth: usize, text: &str) {
 
 /// Replaces the text of the field that has the focus.
 fn retype(vcx: &mut VisualTestContext, text: &str) {
-    vcx.simulate_keystrokes("ctrl-a backspace");
+    vcx.simulate_keystrokes("secondary-a backspace");
     if !text.is_empty() {
         vcx.simulate_input(text);
     }
