@@ -7,3 +7,5 @@ installer/kastrel.ico
 /bridge/obj
 /bridge/tests/bin
 /bridge/tests/obj
+/bridge/tests/unity/bin
+/bridge/tests/unity/obj

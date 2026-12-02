@@ -96,7 +96,7 @@ namespace RepoAP
     }
 }
 
-static class Program
+static partial class Program
 {
     static int failures;
 
@@ -104,6 +104,12 @@ static class Program
     {
         Console.WriteLine((ok ? "ok    " : "FAIL  ") + what);
         if (!ok) failures++;
+    }
+
+    static void Section(string title)
+    {
+        Console.WriteLine();
+        Console.WriteLine("== " + title);
     }
 
     static List<string> Strings(object o)
@@ -127,6 +133,20 @@ static class Program
         var bridges = new Dictionary<string, Dictionary<string, object>>();
         foreach (Dictionary<string, object> r in (object[])root["recipes"])
             if (r.ContainsKey("bridge") && r["bridge"] != null) bridges[(string)r["game"]] = (Dictionary<string, object>)r["bridge"];
+
+        Section("recipes, through the script interpreter");
+        Recipes(bridges);
+        Language();
+        PluginChecks(bridges);
+        UnityCheck();
+
+        Console.WriteLine();
+        Console.WriteLine(failures == 0 ? "all bridge checks passed" : failures + " bridge check(s) FAILED");
+        return failures == 0 ? 0 : 1;
+    }
+
+    static void Recipes(Dictionary<string, Dictionary<string, object>> bridges)
+    {
         var values = new Dictionary<string, string> { { "host", "my.host" }, { "port", "38281" }, { "slot", "Player, \"One\"" }, { "password", "p w=1" } };
 
         // ---- Lethal Company
@@ -208,8 +228,5 @@ static class Program
             try { s.Run("delete everything"); } catch (ArgumentException) { threw = true; }
             Check(threw, "unknown steps are rejected");
         }
-
-        Console.WriteLine(failures == 0 ? "all bridge checks passed" : failures + " bridge check(s) FAILED");
-        return failures == 0 ? 0 : 1;
     }
 }

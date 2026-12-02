@@ -1,9 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Runs the bundled recipes (crates/core/src/archipelago/recipes.json) through the bridge's
-    script interpreter against stand-ins for the mods' classes. No game needed, run it with
-    "dotnet run" in this folder.
+    Checks the bridge plugin as it ships: the DLL built from ../, with the real Harmony and BepInEx,
+    and a stand-in for Unity (unity/). It runs the bundled recipes
+    (crates/core/src/archipelago/recipes.json) against stand-ins for the mods' and games' classes,
+    through the script interpreter and through the whole plugin. No game needed: "dotnet run" in
+    this folder. .NET Framework, as in the games.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -11,14 +13,27 @@
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <RestoreAdditionalProjectSources>https://nuget.bepinex.dev/v3/index.json</RestoreAdditionalProjectSources>
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="Program.cs" />
-    <Compile Include="..\Script.cs" />
+    <Compile Include="*.cs" />
+    <ProjectReference Include="..\KastrelArchipelagoBridge.csproj" />
+    <ProjectReference Include="unity\UnityEngine.csproj" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
-    <PackageReference Include="UnityEngine.Modules" Version="5.6.0" />
+    <!-- what the bridge runs on in the game; "build" off so the DLLs are copied next to the checks -->
+    <PackageReference Include="BepInEx.Core" Version="5.4.21" ExcludeAssets="build" />
+    <!-- the real Unity, only to compare unity/ with it -->
+    <PackageReference Include="UnityEngine.Modules" Version="5.6.0" ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="System.Reflection.MetadataLoadContext" Version="8.0.1" />
     <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>UnityEngine</_Parameter1>
+      <_Parameter2>$(PkgUnityEngine_Modules)\lib\net35\UnityEngine.dll</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
 
 </Project>

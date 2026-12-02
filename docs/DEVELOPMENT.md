@@ -73,9 +73,24 @@ For games without an entry the recipes below still apply. Kastrel does not talk 
 - `bridge`: the bridge plugin calls the mod's own connect function inside the game. The recipe names a trigger (`method:Type.Method`, `scene:Name` or `start`), conditions to wait for, conditions that must hold, and the steps. The language is described at the top of `bridge/Script.cs`.
 - `manual`: lines the player types in the game; Kastrel shows them with a copy button.
 
-To support another game, read its Archipelago mod's source, add a recipe, raise `revision`, and add stand-ins for the classes the recipe touches to `bridge/tests/Program.cs`. Set `tested` to true once someone has seen it work in the game. Released versions download the list from the `main` branch, so a recipe reaches players without a new release.
+To support another game, read its Archipelago mod's source, add a recipe, raise `revision`, and add stand-ins for the classes the recipe touches to `bridge/tests/Program.cs` (and the game method its trigger names to `bridge/tests/PluginChecks.cs`). Set `tested` to true once someone has seen it work in the game. Released versions download the list from the `main` branch, so a recipe reaches players without a new release.
 
-The bridge is a single .NET 3.5 plugin without references to any game. After changing it, run `bridge/build.ps1` (needs the .NET SDK): it builds, runs the recipe checks and copies the DLL to `crates/core/assets/`, from where Kastrel embeds it. Commit that DLL together with the source; it serves builds on your own machine. The `Tests` workflow runs the recipe checks on every push, and a release builds the DLL from the sources itself, so what players get always matches the code. The adapters that replace the bridge game by game live in [archipelago-connect](https://github.com/kastrel-app/archipelago-connect), with their own tests and pipeline.
+The bridge is a single .NET 3.5 plugin without references to any game. After changing it, run `bridge/build.ps1` (needs the .NET SDK): it builds, runs the bridge checks and copies the DLL to `crates/core/assets/`, from where Kastrel embeds it. Commit that DLL together with the source; it serves builds on your own machine. A release builds the DLL from the sources itself, so what players get always matches the code.
+
+The bridge checks (`bridge/tests`) run the built DLL on .NET Framework, as in a game, with the real BepInEx and Harmony:
+
+- the bundled recipes through the script interpreter, and the rest of the recipe language;
+- the whole plugin: Kastrel's file in a profile, `Awake`, the triggers (a game method patched by Harmony, a scene, the start), waiting, guards, timeouts and errors, and both recipes from the start of the game to the connect.
+
+Unity's own UnityEngine.dll from NuGet is hollow outside a game, so `bridge/tests/unity` stands in for it with the few types the bridge uses; every one of them is compared with the real UnityEngine.dll on each run. The bridge's clock is the real one, so instead of waiting, a check moves the moment the bridge waits for to now. The `Tests` workflow runs the checks on every push with coverage; they have to run at least 95 % of the bridge's lines:
+
+```powershell
+dotnet tool restore
+dotnet build bridge/tests/BridgeTests.csproj -c Debug -p:DebugType=portable
+dotnet coverlet bridge/tests/bin/Debug/net48/BridgeTests.exe --target bridge\tests\bin\Debug\net48\BridgeTests.exe --include "[KastrelArchipelagoBridge]*" --threshold 95 --threshold-type line
+```
+
+The adapters that replace the bridge game by game live in [archipelago-connect](https://github.com/kastrel-app/archipelago-connect), with their own tests and pipeline.
 
 `cargo run -p kastrel-core --example ap_probe -- <host> <port> [slot] [password] [--watch]` looks at a room from the command line, and `--example ap_proxy -- <host> <port> <slot> [password] [local port]` runs the proxy on its own. Pointing `ap_probe` at the proxy tests the whole path without a game.
 

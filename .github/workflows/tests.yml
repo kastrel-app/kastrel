@@ -27,8 +27,9 @@ env:
   KASTREL_UPDATE_REPO: ""
 
 jobs:
-  # the Archipelago bridge plugin (bridge/): builds it and runs the bundled recipes through it
-  # against stand-ins of the mods. Its checks run on .NET Framework, so on Windows.
+  # the Archipelago bridge plugin (bridge/): builds it and runs its checks against the built DLL,
+  # with the bundled recipes and stand-ins of the mods, games and Unity. Fails when a check fails
+  # or they run less than 95 % of the bridge's lines. .NET Framework as in the games, so on Windows.
   bridge:
     name: Archipelago bridge
     runs-on: windows-latest
@@ -45,8 +46,14 @@ jobs:
       - name: Build
         run: dotnet build bridge/KastrelArchipelagoBridge.csproj -c Release -nologo
 
-      - name: Recipe checks
-        run: dotnet run --project bridge/tests/BridgeTests.csproj -c Release
+      # Debug with line information, for the coverage count; the release builds Release on its own
+      - name: Checks and coverage
+        run: |
+          dotnet tool restore
+          dotnet build bridge/tests/BridgeTests.csproj -c Debug -p:DebugType=portable -nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet coverlet bridge/tests/bin/Debug/net48/BridgeTests.exe --target bridge\tests\bin\Debug\net48\BridgeTests.exe `
+            --include "[KastrelArchipelagoBridge]*" --threshold 95 --threshold-type line --output target/bridge-coverage/
 
   test:
     name: Tests and coverage (${{ matrix.name }})
