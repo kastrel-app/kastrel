@@ -37,7 +37,7 @@ jobs:
         env:
           EVENT: ${{ github.event_path }}
         run: |
-          if jq -r '.commits[].message' "$EVENT" | grep -qF '[skip release]'; then
+          if jq -r '.commits[].message' "$EVENT" | grep -qiF '[skip release]'; then
             echo "skipped by [skip release]"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -59,9 +59,9 @@ jobs:
           messages=$(jq -r '.commits[].message' "$GITHUB_EVENT_PATH")
           current=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           IFS=. read -r major minor patch <<< "$current"
-          if grep -qF '[major]' <<< "$messages"; then
+          if grep -qiF '[major]' <<< "$messages"; then
             next="$((major + 1)).0.0"
-          elif grep -qF '[minor]' <<< "$messages"; then
+          elif grep -qiF '[minor]' <<< "$messages"; then
             next="$major.$((minor + 1)).0"
           else
             next="$major.$minor.$((patch + 1))"

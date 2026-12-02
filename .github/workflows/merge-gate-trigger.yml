@@ -15,4 +15,7 @@ jobs:
     name: Review changed
     runs-on: ubuntu-latest
     steps:
-      - run: echo "review on ${{ github.event.pull_request.number }} by ${{ github.event.review.user.login }}"
+      - env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          REVIEWER: ${{ github.event.review.user.login }}
+        run: echo "review on pull request $NUMBER by $REVIEWER"

@@ -5,7 +5,8 @@
 # - the owner (OWNER below), with an approving review, or, on their own pull requests, which
 #   GitHub does not let them approve, with the comment "/ok <full SHA of the newest commit>". The
 #   pending status says the exact comment to write.
-# Any new push needs both again; editing or deleting the comment takes the OK back.
+# Any new push needs both again. Editing or deleting /ok comments is judged again: the OK is back
+# off once no matching comment is left.
 #
 # Every run uses this file as it is on main and never runs code of the pull request, so a pull
 # request cannot change how it is judged. Reviews reach it through merge-gate-trigger.yml.
@@ -50,10 +51,14 @@ jobs:
           pr="$NUMBER"
           if [ -z "$pr" ]; then
             # a review on a pull request from a fork: GitHub does not name it, its head commit does
-            pr=$(gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$RUN_SHA\") | .number" | head -n1)
+            prs=$(gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$RUN_SHA\") | .number")
+            pr=${prs%%$'\n'*}
             [ -n "$pr" ] || { echo "no open pull request with head $RUN_SHA"; exit 0; }
           fi
-          read -r head author state < <(gh api "repos/$repo/pulls/$pr" --jq '.head.sha + " " + .user.login + " " + .state')
+          # assigned first, so a failed lookup stops the job instead of reading as empty
+          info=$(gh api "repos/$repo/pulls/$pr" --jq '.head.sha + " " + .user.login + " " + .state')
+          read -r head author state <<< "$info"
+          [ -n "$head" ] || { echo "no head commit for pull request $pr"; exit 1; }
           [ "$state" = open ] || { echo "pull request $pr is $state"; exit 0; }
 
           # each reviewer's last review that approved, asked for changes or was dismissed: "login state commit"
