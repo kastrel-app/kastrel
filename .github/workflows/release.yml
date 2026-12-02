@@ -1,18 +1,17 @@
 # Builds Kastrel for Windows, Linux and macOS.
 #
-# - Every push to main raises the version and calls this workflow with the new tag (main.yml).
-#   Pushing a tag `vX.Y.Z` (matching the version in Cargo.toml) by hand does the same. Both build
-#   all platforms and publish a GitHub release with the archives, the Windows installer and SHA256SUMS.txt.
+# - Every push to main raises the version, tags it `vX.Y.Z` and calls this workflow with that tag
+#   (main.yml). It builds all platforms and publishes a GitHub release with the archives, the
+#   Windows installer and SHA256SUMS.txt.
 #   The in-app updater reads exactly these file names, so keep them in sync with `kastrel_core::update::asset_name`.
 # - Nothing is published unless every test passes on all three platforms and they cover at least
 #   95 % of the lines (tests.yml).
-# - "Run workflow" in the Actions tab builds as artifacts without publishing a release, either all
-#   platforms or only Windows (much cheaper: macOS runners cost the most minutes).
+# - "Run workflow" in the Actions tab with a tag publishes that tag, for example when its release
+#   failed. Without a tag it only builds, as artifacts, either all platforms or only Windows (much
+#   cheaper: macOS runners cost the most minutes).
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_call:
     inputs:
       tag:
@@ -21,8 +20,13 @@ on:
         required: true
   workflow_dispatch:
     inputs:
+      tag:
+        description: Existing tag to build and publish, e.g. v1.2.3 (empty to only build)
+        type: string
+        required: false
+        default: ""
       platforms:
-        description: Platforms to build
+        description: Platforms to build (a release always needs all)
         type: choice
         options: [all, windows]
         default: all
@@ -32,8 +36,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # the release being built: the tag that was pushed, or the one main.yml created
-  TAG: ${{ inputs.tag || github.ref_name }}
+  # the release being built, if any
+  TAG: ${{ inputs.tag }}
   # repository the built app updates itself from
   KASTREL_UPDATE_REPO: ${{ github.repository }}
 
@@ -58,7 +62,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Check that the tag matches Cargo.toml
-        if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+        if: inputs.tag != ''
         shell: bash
         run: |
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -185,7 +189,7 @@ jobs:
   release:
     name: Publish release
     needs: [test, build]
-    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.tag != '' && inputs.platforms != 'windows'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

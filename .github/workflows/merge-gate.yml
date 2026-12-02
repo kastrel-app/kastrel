@@ -1,0 +1,104 @@
+# The status "Owner OK and CodeRabbit" on a pull request's newest commit, which main requires
+# (repository ruleset, set by GitHub Actions only). It is successful only when both approved that
+# very commit:
+# - CodeRabbit, with an approving review;
+# - the owner (OWNER below), with an approving review, or, on their own pull requests, which
+#   GitHub does not let them approve, with the comment "/ok <full SHA of the newest commit>". The
+#   pending status says the exact comment to write.
+# Any new push needs both again. Editing or deleting /ok comments is judged again: the OK is back
+# off once no matching comment is left.
+#
+# Every run uses this file as it is on main and never runs code of the pull request, so a pull
+# request cannot change how it is judged. Reviews reach it through merge-gate-trigger.yml.
+name: Merge gate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_run:
+    workflows: [Merge gate trigger]
+    types: [completed]
+
+permissions: {}
+
+# one judgement per pull request at a time; a newer one replaces an older one still running
+concurrency:
+  group: merge-gate-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+env:
+  OWNER: Leftwitch
+  CONTEXT: Owner OK and CodeRabbit
+
+jobs:
+  gate:
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+      pull-requests: read
+    steps:
+      - name: Check both approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          pr="$NUMBER"
+          if [ -z "$pr" ]; then
+            # a review on a pull request from a fork: GitHub does not name it, its head commit does
+            prs=$(gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$RUN_SHA\") | .number")
+            pr=${prs%%$'\n'*}
+            [ -n "$pr" ] || { echo "no open pull request with head $RUN_SHA"; exit 0; }
+          fi
+          # assigned first, so a failed lookup stops the job instead of reading as empty
+          info=$(gh api "repos/$repo/pulls/$pr" --jq '.head.sha + " " + .user.login + " " + .state')
+          read -r head author state <<< "$info"
+          [ -n "$head" ] || { echo "no head commit for pull request $pr"; exit 1; }
+          [ "$state" = open ] || { echo "pull request $pr is $state"; exit 0; }
+          post() { gh api "repos/$repo/statuses/$head" -f state="$1" -f context="$CONTEXT" -f description="${2:0:140}" > /dev/null; }
+
+          # take back any earlier result first: a run that stops halfway leaves pending, never an old success
+          post pending "Checking the approvals"
+          # a status belongs to a commit; one that is the head of several open pull requests would speak for all
+          heads() { gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$head\") | .number" | wc -l; }
+          shared() { post pending "This commit is the head of $1 open pull requests; each needs a commit of its own"; }
+          count=$(heads)
+          if [ "$count" -gt 1 ]; then shared "$count"; exit 0; fi
+
+          # each reviewer's last review that approved, asked for changes or was dismissed: "login state commit"
+          reviews=$(gh api "repos/$repo/pulls/$pr/reviews" --paginate --jq '.[] | select(.state != "COMMENTED") | .user.login + " " + .state + " " + .commit_id')
+          latest() { awk -v who="$1" '$1 == who { s = $2 " " $3 } END { print s }' <<< "$reviews"; }
+          coderabbit=no
+          [ "$(latest 'coderabbitai[bot]')" = "APPROVED $head" ] && coderabbit=yes
+          owner=no
+          [ "$(latest "$OWNER")" = "APPROVED $head" ] && owner=yes
+          if [ "$owner" = no ] && [ "$author" = "$OWNER" ]; then
+            export WANT="/ok $head"
+            oks=$(gh api "repos/$repo/issues/$pr/comments" --paginate \
+              --jq '.[] | select(.user.login == env.OWNER and ((.body | split("\n") | map(gsub("^[[:space:]]+|[[:space:]]+$"; "")) | map(select(. != ""))) == [env.WANT])) | .id' | wc -l)
+            [ "$oks" -gt 0 ] && owner=yes
+          fi
+
+          echo "pull request $pr, commit $head: CodeRabbit $coderabbit, $OWNER $owner"
+          if [ "$coderabbit" = yes ] && [ "$owner" = yes ]; then
+            state=success; text="Approved by $OWNER and CodeRabbit"
+          elif [ "$owner" = yes ]; then
+            state=pending; text="Waiting for CodeRabbit's approval"
+          elif [ "$author" = "$OWNER" ]; then
+            state=pending; text="Waiting for a comment: /ok $head"
+          else
+            state=pending; text="Waiting for $OWNER's approving review"
+          fi
+          [ "$coderabbit" = no ] && [ "$owner" = no ] && text="$text, and CodeRabbit's approval"
+          post "$state" "$text"
+          # count again after a success: a pull request opened on the same commit meanwhile takes it back.
+          # One opened after this count starts its own run later, which posts pending first.
+          if [ "$state" = success ]; then
+            count=$(heads)
+            if [ "$count" -gt 1 ]; then shared "$count"; fi
+          fi

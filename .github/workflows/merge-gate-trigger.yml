@@ -1,0 +1,21 @@
+# A review was given, changed or dismissed. Runs with no permissions and does nothing itself: its
+# end starts merge-gate.yml, which then judges the pull request from main's own workflow file.
+# (GitHub gives review events of pull requests from forks only a read-only token, and runs them
+# from the pull request's files; workflow_run has neither problem.)
+name: Merge gate trigger
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  review:
+    name: Review changed
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          REVIEWER: ${{ github.event.review.user.login }}
+        run: echo "review on pull request $NUMBER by $REVIEWER"

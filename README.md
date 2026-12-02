@@ -80,6 +80,14 @@ Please [open an issue](../../issues) and describe what happened. A screenshot he
 
 Kastrel is written in Rust. How to build it, run the tests and make a release is described in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). A detailed comparison with r2modman is in [FEATURES.md](FEATURES.md).
 
+## 🤖 Made with AI
+
+Kastrel is developed with AI coding tools, openly and on purpose. That is how one person in their spare time can build and maintain an app like this and give it to the community for free.
+
+AI does not mean unchecked: every change goes through a pull request, an automated review by [CodeRabbit](https://coderabbit.ai) and the maintainer's approval, and it is only merged when the tests pass on Windows, Linux and macOS and cover at least 95 % of the code. The one exception is the commit the release workflow adds by itself, which only raises the version number.
+
+If software made this way is not for you, that is fine; nobody has to use it. Whether AI is used here is not up for discussion, and issues or discussions about it will be closed.
+
 ## 🔏 Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

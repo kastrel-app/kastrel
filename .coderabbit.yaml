@@ -1,0 +1,108 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit reviews every pull request into main. It requests changes for what has to be fixed and
+# approves once its threads are resolved and the newest commit is reviewed; main only takes pull
+# requests it approved (repository ruleset). Pushes to a pull request are reviewed again.
+language: en-US
+tone_instructions: "Direct and specific. Name the problem, where it is and what to do instead. No praise, no filler."
+
+reviews:
+  profile: assertive
+  auto_approvals:
+    enabled: true
+    allow_author_approval: false
+    approve_on_skipped_review: false
+  fail_commit_status: true
+  high_level_summary: true
+  poem: false
+  in_progress_fortune: false
+  suggested_reviewers: false
+  enable_prompt_for_ai_agents: true
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    # the fix and review rounds go on until the code is right
+    auto_pause_after_reviewed_commits: 0
+
+  pre_merge_checks:
+    title:
+      mode: error
+      requirements: "Plain English that says what changes, as a player or developer would put it. No em or en dashes."
+    description:
+      mode: warning
+    custom_checks:
+      - name: Tests come with the change
+        mode: error
+        instructions: >-
+          Fail if the pull request changes behaviour in crates/ or bridge/ without tests that
+          cover it. Rust tests live in src/tests/ of each crate, pulled in with
+          #[cfg(test)] #[path = "tests/x.rs"] mod tests; the bridge's in bridge/tests. CI fails
+          when less than 95 % of the lines are covered on Windows, Linux or macOS, or below 95 %
+          for the bridge, so missing tests are a blocking finding, not a suggestion.
+      - name: No AI trailers, no dashes
+        mode: error
+        instructions: >-
+          Fail if the pull request title or description (they become the one commit on main, as
+          pull requests are squashed), code comments, docs or texts shown to players contain a
+          Co-Authored-By line naming an AI, a "Generated with" or similar tool tag, or an em dash
+          or en dash character. Commits on the branch itself do not reach main and are not
+          checked. The project says openly that it is developed with AI tools (the "Made with
+          AI" sections in the READMEs); that statement and mentions of AI tools as subject
+          matter are wanted and never a failure.
+
+  path_instructions:
+    - path: "crates/**/*.rs"
+      instructions: >-
+        Review for correctness first: error handling, data loss on disk (write to a temporary
+        file and rename), races, and behaviour on Windows, Linux and macOS alike. Tests must not
+        reach outside: kastrel_core::sandbox gives them no network but 127.0.0.1, no real games,
+        Steam, registry or file manager, and an APPDATA of their own. Flag anything that would
+        touch real user data.
+    - path: "crates/app/**/*.rs"
+      instructions: >-
+        Anything clickable has to be a real control: announced to assistive technology,
+        reachable with Tab, pressed with Enter and Space. For areas such as cards and rows that
+        is widgets::pressable(id). Flag clickable divs with on_mouse_down and tests that click by
+        coordinates. Test modules must not `use gpui_kit::*;` (it shadows #[test]).
+    - path: "crates/app/src/i18n.rs"
+      instructions: >-
+        Player-facing texts: plain, friendly, no jargon, no em or en dashes, every key present
+        in every language. German texts as a native speaker would write them.
+    - path: "crates/core/src/archipelago/**"
+      instructions: >-
+        The proxy replaces slot and password of the game's login with the profile's and passes
+        the rest through; the Archipelago Connect index is only trusted with a valid Ed25519
+        signature and packages only with the checksum it names. Flag anything that weakens
+        either. recipes.json changes need a higher revision.
+    - path: "bridge/**"
+      instructions: >-
+        One BepInEx 5 plugin for .NET 3.5 and C# features that compile for it, referencing no
+        game and no mod: everything by name at run time. It must never throw into the game.
+        crates/core/assets/KastrelArchipelagoBridge.dll is committed together with the sources
+        (bridge/build.ps1); releases build it from source.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Every push to main is a release that players get through the updater. Nothing may be
+        published unless every test passes on all three systems with at least 95 % of the lines
+        covered. The asset names are read by kastrel_core::update::asset_name.
+    - path: "**/*.md"
+      instructions: "Plain, short, no em or en dashes, nothing that reads like marketing."
+
+  tools:
+    clippy:
+      enabled: true
+    actionlint:
+      enabled: true
+    shellcheck:
+      enabled: true
+    markdownlint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    yamllint:
+      enabled: true
+
+chat:
+  auto_reply: true
+  art: false

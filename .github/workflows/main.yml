@@ -2,7 +2,15 @@
 #
 # The version in Cargo.toml goes up by one patch step. A commit message in the push that contains
 # [minor] or [major] raises that part instead; [skip release] makes no release at all.
-# The new version is committed back as "Version X.Y.Z", tagged vX.Y.Z and built by release.yml.
+# The new version is committed back as "Version X.Y.Z", tagged vX.Y.Z and built and published by
+# release.yml, which this workflow calls. If that fails, run Release by hand with the tag.
+#
+# main only takes reviewed pull requests (repository ruleset). The version commit is the one
+# exception: it is pushed with the deploy key in RELEASE_DEPLOY_KEY, a secret of the environment
+# "release", which only main may use. The ruleset lets that key through. Unlike the workflow's own
+# token, a push with it starts workflows, so the version commit starts this workflow once more;
+# [skip release] ends that run at once, in a queue of its own, so it never displaces a waiting
+# release.
 name: Main
 
 on:
@@ -10,39 +18,50 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: main-release
+  group: ${{ contains(github.event.head_commit.message, '[skip release]') && format('main-skip-{0}', github.run_id) || 'main-release' }}
   cancel-in-progress: false
 
 jobs:
   version:
     name: Raise the version
     runs-on: ubuntu-latest
+    environment: release
     outputs:
       tag: ${{ steps.bump.outputs.tag }}
     steps:
+      - name: Releases this push?
+        id: wanted
+        env:
+          EVENT: ${{ github.event_path }}
+        run: |
+          if jq -r '.commits[].message' "$EVENT" | grep -qiF '[skip release]'; then
+            echo "skipped by [skip release]"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # the newest main, which already has the version commits of earlier runs
       - uses: actions/checkout@v4
+        if: steps.wanted.outputs.release == 'true'
         with:
           ref: main
           fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Raise the version and tag it
         id: bump
+        if: steps.wanted.outputs.release == 'true'
         run: |
           set -euo pipefail
           messages=$(jq -r '.commits[].message' "$GITHUB_EVENT_PATH")
-          if grep -qF '[skip release]' <<< "$messages"; then
-            echo "skipped by [skip release]"
-            exit 0
-          fi
           current=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           IFS=. read -r major minor patch <<< "$current"
-          if grep -qF '[major]' <<< "$messages"; then
+          if grep -qiF '[major]' <<< "$messages"; then
             next="$((major + 1)).0.0"
-          elif grep -qF '[minor]' <<< "$messages"; then
+          elif grep -qiF '[minor]' <<< "$messages"; then
             next="$major.$((minor + 1)).0"
           else
             next="$major.$minor.$((patch + 1))"
@@ -64,6 +83,8 @@ jobs:
   release:
     needs: version
     if: needs.version.outputs.tag != ''
+    permissions:
+      contents: write
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
