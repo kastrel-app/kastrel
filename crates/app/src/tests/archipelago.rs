@@ -2,12 +2,17 @@
 //! (with the mods that go along), the proxy, the companion window, the overlay key and the
 //! note after the start, and recording a key combination.
 use super::{error_text, run_check, run_check_with, ApCheck, CheckOutcome, ShareOptions};
-use crate::tests::ap_fakes::{calls, desktop, fake_desktop, room, Desktop, GAME, OTHER};
+use crate::tests::ap_fakes::room;
+// the overlay's stand-ins (the overlay exists on Windows only)
+#[cfg(windows)]
+use crate::tests::ap_fakes::{calls, desktop, fake_desktop, Desktop, GAME, OTHER};
 use crate::tests::crawl::controls;
 use crate::tests::harness::{dialog_open, fixture, mod_entry, open, pump, pump_window, settle, Fixture};
 use crate::workspace::{RunningGame, Workspace};
 use gpui::{TestAppContext, VisualTestContext};
-use gpui_kit::{px, size, Entity, Keystroke, Modifiers, Pixels, Point};
+use gpui_kit::{px, size, Entity, Modifiers, Pixels, Point};
+#[cfg(windows)]
+use gpui_kit::Keystroke;
 use kastrel_core::archipelago::client::RoomLink;
 use kastrel_core::archipelago::connect::{Companion as ConnectCompanion, Entry, Index, Package};
 use kastrel_core::archipelago::{self as ap, ApProfile, CompanionForm, Role};
@@ -538,7 +543,7 @@ fn the_overlay_key_calls_up_the_overlay_of_the_room(cx: &mut TestAppContext) {
 #[cfg(not(windows))]
 #[gpui::test]
 fn without_windows_the_companion_is_a_window(cx: &mut TestAppContext) {
-    use kastrel_core::settings::{Key, Level, Value};
+    use kastrel_core::settings::{Key, Value};
     let f = fixture();
     let (ws, mut vcx) = open(&f, cx);
     with(&mut vcx, &ws, |w, _, cx| {

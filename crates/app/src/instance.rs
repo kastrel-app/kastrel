@@ -39,10 +39,10 @@ pub fn already_running_named(name: &str) -> bool {
     // the locks this process holds, kept open for its lifetime
     static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
     let file_name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let dir = kastrel_core::sandbox::config_dir().join("Kastrel");
+    // no lock to be had: better two windows than none
+    let Some(dir) = kastrel_core::sandbox::config_dir().map(|d| d.join("Kastrel")) else { return false };
     let _ = std::fs::create_dir_all(&dir);
     let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{file_name}.lock"))) else {
-        // no lock to be had: better two windows than none
         return false;
     };
     match file.try_lock() {

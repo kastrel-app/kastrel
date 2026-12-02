@@ -5,7 +5,9 @@ use crate::tests::crawl::controls;
 use crate::tests::harness::*;
 use crate::workspace::Workspace;
 use gpui::{TestAppContext, VisualTestContext};
-use gpui_kit::{Entity, Keystroke, Modifiers};
+use gpui_kit::{Entity, Modifiers};
+#[cfg(windows)]
+use gpui_kit::Keystroke;
 use kastrel_core::settings::Level;
 use std::path::PathBuf;
 
