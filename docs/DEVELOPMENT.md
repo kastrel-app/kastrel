@@ -52,10 +52,18 @@ iscc /DAppVersion=0.1.0 installer\kastrel.iss
 ## Updates
 Release builds look for a new version once a day and ask before installing anything. An update is downloaded from the GitHub release, checked against `SHA256SUMS.txt` and takes effect after a restart. The installed and the portable Windows version update the same way: `Kastrel.exe` is replaced in place, and for the installed one the version shown in the Windows settings is updated too. Builds made locally do not update themselves.
 
+## Pull requests
+Changes reach `main` only through pull requests (a ruleset of the repository):
+
+- [CodeRabbit](https://coderabbit.ai) reviews every pull request, strictly (`.coderabbit.yaml`). It requests changes for what has to be fixed, reviews every push again and approves once its threads are resolved. Its approval is the one review a pull request needs; a new push needs it again.
+- Every review thread has to be resolved, and the `Tests` workflow has to pass on all three systems, before a pull request can be merged. Pull requests are squashed.
+- Reply to CodeRabbit in the thread (`@coderabbitai`) when a finding is wrong; it answers there.
+- Only the version commit of the release workflow goes to `main` directly, pushed with a deploy key (secret `RELEASE_DEPLOY_KEY`) that the ruleset lets through. Its tag starts the release.
+
 ## Releasing
 Every push to `main` is a release (`.github/workflows/main.yml`): the version in `Cargo.toml` goes up by one patch step, is committed back as "Version X.Y.Z" and tagged, and the `Release` workflow builds all three platforms plus the Windows installer, writes `SHA256SUMS.txt` and publishes the release. Players get it through the in-app updater.
 
-- `[minor]` or `[major]` in a commit message of the push raises that part of the version instead.
+- `[minor]` or `[major]` in a commit message of the push raises that part of the version instead. A merged pull request is one commit with the pull request's title and description as its message.
 - `[skip release]` in a commit message of the push makes no release.
 - Pull the version commit (`git pull`) before working on.
 - Running `Release` by hand from the Actions tab only builds, without publishing; it can be limited to Windows. A tag `vX.Y.Z` pushed by hand still publishes as before.
@@ -65,7 +73,7 @@ The updater can only reach releases of a public repository.
 ## Archipelago
 The game's Archipelago mod is not pointed at the real server but at Kastrel's local proxy (`crates/core/src/archipelago/proxy.rs`). The proxy opens the connection to the server, replaces slot name and password of the game's login with the profile's, passes everything else through and reads along for the companion window. `ws.rs` is the WebSocket client used towards the server; it exists because Archipelago wants compressed connections.
 
-Games listed by [Archipelago Connect](https://github.com/kastrel-app/archipelago-connect) take precedence (`crates/core/src/archipelago/connect.rs`). Its signed index names per Thunderstore community the game's Archipelago mod and companion mods; usually an adapter of ours that teaches the mod the connect protocol. Kastrel installs both with an Archipelago profile and, before a start, writes `_state/kastrel-local/archipelago-connect.json` with the proxy's address instead of a recipe's config or bridge. The index is only used with a valid Ed25519 signature (public key in `connect.rs`), packages only with the checksum the index names. Games, adapters and the protocol are maintained in that repository; Kastrel needs no new version for a new game. `cargo test -p kastrel-core published_index companion_installs -- --ignored` checks the real release.
+Games listed by [Archipelago Connect](https://github.com/kastrel-app/archipelago-connect) take precedence (`crates/core/src/archipelago/connect.rs`). Its signed index names per Thunderstore community the game's Archipelago mod and companion mods; usually an adapter of ours that teaches the mod the connect protocol. Kastrel installs both with an Archipelago profile and, before a start, writes `_state/kastrel-local/archipelago-connect.json` with the proxy's address instead of a recipe's config or bridge. The index is only used with a valid Ed25519 signature (public key in `connect.rs`), packages only with the checksum the index names. Games, adapters and the protocol are maintained in that repository; Kastrel needs no new version for a new game. `cargo test -p kastrel-core -- --ignored published_index companion_installs` checks the real release.
 
 For games without an entry the recipes below still apply. Kastrel does not talk to a game directly. Per game, a recipe in `crates/core/src/archipelago/recipes.json` says how the connection data of a profile reaches the game's own Archipelago mod:
 

@@ -2,7 +2,14 @@
 #
 # The version in Cargo.toml goes up by one patch step. A commit message in the push that contains
 # [minor] or [major] raises that part instead; [skip release] makes no release at all.
-# The new version is committed back as "Version X.Y.Z", tagged vX.Y.Z and built by release.yml.
+# The new version is committed back as "Version X.Y.Z" and tagged vX.Y.Z; the tag starts
+# release.yml, which builds and publishes it.
+#
+# main only takes reviewed pull requests (repository ruleset). The version commit is the one
+# exception: it is pushed with the deploy key in the secret RELEASE_DEPLOY_KEY, which the ruleset
+# lets through. Unlike the workflow's own token, a push with that key starts workflows: the tag
+# starts the release, and the version commit starts this workflow once more, which [skip release]
+# ends right away.
 name: Main
 
 on:
@@ -10,7 +17,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: main-release
@@ -20,17 +27,15 @@ jobs:
   version:
     name: Raise the version
     runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.bump.outputs.tag }}
     steps:
       # the newest main, which already has the version commits of earlier runs
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Raise the version and tag it
-        id: bump
         run: |
           set -euo pipefail
           messages=$(jq -r '.commits[].message' "$GITHUB_EVENT_PATH")
@@ -59,12 +64,3 @@ jobs:
           git commit -am "Version $next [skip release]"
           git tag "v$next"
           git push --atomic origin HEAD:main "v$next"
-          echo "tag=v$next" >> "$GITHUB_OUTPUT"
-
-  release:
-    needs: version
-    if: needs.version.outputs.tag != ''
-    uses: ./.github/workflows/release.yml
-    with:
-      tag: ${{ needs.version.outputs.tag }}
-    secrets: inherit

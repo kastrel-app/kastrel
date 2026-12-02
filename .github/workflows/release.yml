@@ -1,8 +1,9 @@
 # Builds Kastrel for Windows, Linux and macOS.
 #
-# - Every push to main raises the version and calls this workflow with the new tag (main.yml).
-#   Pushing a tag `vX.Y.Z` (matching the version in Cargo.toml) by hand does the same. Both build
-#   all platforms and publish a GitHub release with the archives, the Windows installer and SHA256SUMS.txt.
+# - Every push to main raises the version and pushes the tag `vX.Y.Z` (main.yml), which starts
+#   this workflow. Pushing such a tag (matching the version in Cargo.toml) by hand does the same.
+#   It builds all platforms and publishes a GitHub release with the archives, the Windows
+#   installer and SHA256SUMS.txt.
 #   The in-app updater reads exactly these file names, so keep them in sync with `kastrel_core::update::asset_name`.
 # - Nothing is published unless every test passes on all three platforms and they cover at least
 #   95 % of the lines (tests.yml).
