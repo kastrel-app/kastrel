@@ -65,11 +65,10 @@ jobs:
           # take back any earlier result first: a run that stops halfway leaves pending, never an old success
           post pending "Checking the approvals"
           # a status belongs to a commit; one that is the head of several open pull requests would speak for all
-          shared=$(gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$head\") | .number" | wc -l)
-          if [ "$shared" -gt 1 ]; then
-            post pending "This commit is the head of $shared open pull requests; each needs a commit of its own"
-            exit 0
-          fi
+          heads() { gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$head\") | .number" | wc -l; }
+          shared() { post pending "This commit is the head of $1 open pull requests; each needs a commit of its own"; }
+          count=$(heads)
+          if [ "$count" -gt 1 ]; then shared "$count"; exit 0; fi
 
           # each reviewer's last review that approved, asked for changes or was dismissed: "login state commit"
           reviews=$(gh api "repos/$repo/pulls/$pr/reviews" --paginate --jq '.[] | select(.state != "COMMENTED") | .user.login + " " + .state + " " + .commit_id')
@@ -97,3 +96,9 @@ jobs:
           fi
           [ "$coderabbit" = no ] && [ "$owner" = no ] && text="$text, and CodeRabbit's approval"
           post "$state" "$text"
+          # count again after a success: a pull request opened on the same commit meanwhile takes it back.
+          # One opened after this count starts its own run later, which posts pending first.
+          if [ "$state" = success ]; then
+            count=$(heads)
+            if [ "$count" -gt 1 ]; then shared "$count"; fi
+          fi
