@@ -56,7 +56,8 @@ Release builds look for a new version once a day and ask before installing anyth
 Changes reach `main` only through pull requests (a ruleset of the repository):
 
 - [CodeRabbit](https://coderabbit.ai) reviews every pull request, strictly (`.coderabbit.yaml`). It requests changes for what has to be fixed, reviews every push again and approves once its threads are resolved.
-- Claude works through each CodeRabbit review on its own (`.github/workflows/claude-fix.yml`): it fixes what is right, answers in the thread where a finding is wrong, and pushes to the pull request's branch, which CodeRabbit then reviews again. After ten rounds it stops and asks for a person. `@claude` in an issue or pull request asks it for anything else (`claude.yml`). Both need the Claude GitHub App on the repository and the secret `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`).
+- Fix what CodeRabbit found and push to the pull request's branch, or answer in the thread where a finding is wrong; CodeRabbit then reviews again, until it approves. Its comments end with a prompt for coding agents, for fixing them with one.
+- On the free plan for open-source projects, CodeRabbit reviews pull requests of repositories with fewer than 10 stars only when asked: comment `@coderabbitai review` (or `@coderabbitai full review`), or use "Trigger review" in its status comment.
 - A pull request can be merged once CodeRabbit and the owner approved its newest commit: the status "Owner OK and CodeRabbit" (`merge-gate.yml`). The owner approves the pull request, or comments `/ok` on their own. Any new push needs both again.
 - Every review thread has to be resolved, and the `Tests` workflow has to pass on all three systems, too. Pull requests are squashed.
 - Reply to CodeRabbit in the thread (`@coderabbitai`) when a finding is wrong; it answers there.
