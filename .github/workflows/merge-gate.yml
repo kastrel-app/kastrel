@@ -60,6 +60,16 @@ jobs:
           read -r head author state <<< "$info"
           [ -n "$head" ] || { echo "no head commit for pull request $pr"; exit 1; }
           [ "$state" = open ] || { echo "pull request $pr is $state"; exit 0; }
+          post() { gh api "repos/$repo/statuses/$head" -f state="$1" -f context="$CONTEXT" -f description="${2:0:140}" > /dev/null; }
+
+          # take back any earlier result first: a run that stops halfway leaves pending, never an old success
+          post pending "Checking the approvals"
+          # a status belongs to a commit; one that is the head of several open pull requests would speak for all
+          shared=$(gh api "repos/$repo/pulls?state=open&per_page=100" --paginate --jq ".[] | select(.head.sha == \"$head\") | .number" | wc -l)
+          if [ "$shared" -gt 1 ]; then
+            post pending "This commit is the head of $shared open pull requests; each needs a commit of its own"
+            exit 0
+          fi
 
           # each reviewer's last review that approved, asked for changes or was dismissed: "login state commit"
           reviews=$(gh api "repos/$repo/pulls/$pr/reviews" --paginate --jq '.[] | select(.state != "COMMENTED") | .user.login + " " + .state + " " + .commit_id')
@@ -86,4 +96,4 @@ jobs:
             state=pending; text="Waiting for $OWNER's approving review"
           fi
           [ "$coderabbit" = no ] && [ "$owner" = no ] && text="$text, and CodeRabbit's approval"
-          gh api "repos/$repo/statuses/$head" -f state="$state" -f context="$CONTEXT" -f description="${text:0:140}" > /dev/null
+          post "$state" "$text"

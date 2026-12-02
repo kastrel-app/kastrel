@@ -40,12 +40,16 @@ reviews:
           #[cfg(test)] #[path = "tests/x.rs"] mod tests; the bridge's in bridge/tests. CI fails
           when less than 95 % of the lines are covered on Windows, Linux or macOS, or below 95 %
           for the bridge, so missing tests are a blocking finding, not a suggestion.
-      - name: No AI attribution, no dashes
+      - name: No AI trailers, no dashes
         mode: error
         instructions: >-
-          Fail if any commit message, the pull request text, code comments, docs or texts shown
-          to players contain a Co-Authored-By line naming an AI or another AI attribution, or an
-          em dash or en dash character.
+          Fail if the pull request title or description (they become the one commit on main, as
+          pull requests are squashed), code comments, docs or texts shown to players contain a
+          Co-Authored-By line naming an AI, a "Generated with" or similar tool tag, or an em dash
+          or en dash character. Commits on the branch itself do not reach main and are not
+          checked. The project says openly that it is developed with AI tools (the "Made with
+          AI" sections in the READMEs); that statement and mentions of AI tools as subject
+          matter are wanted and never a failure.
 
   path_instructions:
     - path: "crates/**/*.rs"
