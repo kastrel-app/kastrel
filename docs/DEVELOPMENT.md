@@ -58,10 +58,10 @@ Changes reach `main` only through pull requests (a ruleset of the repository):
 - [CodeRabbit](https://coderabbit.ai) reviews every pull request, strictly (`.coderabbit.yaml`). It requests changes for what has to be fixed, reviews every push again and approves once its threads are resolved.
 - Fix what CodeRabbit found and push to the pull request's branch, or answer in the thread where a finding is wrong; CodeRabbit then reviews again, until it approves. Its comments end with a prompt for coding agents, for fixing them with one.
 - On the free plan for open-source projects, CodeRabbit reviews pull requests of repositories with fewer than 10 stars only when asked: comment `@coderabbitai review` (or `@coderabbitai full review`), or use "Trigger review" in its status comment.
-- A pull request can be merged once CodeRabbit and the owner approved its newest commit: the status "Owner OK and CodeRabbit" (`merge-gate.yml`). The owner approves the pull request, or comments `/ok` on their own. Any new push needs both again.
+- A pull request can be merged once CodeRabbit and the owner approved its newest commit: the status "Owner OK and CodeRabbit" (`merge-gate.yml`, set by GitHub Actions only). The owner approves the pull request; on their own pull requests, which GitHub does not let them approve, they comment `/ok` followed by the full SHA of the newest commit, which the pending status shows. Any new push needs both again, and editing or deleting the comment takes the OK back. The gate always runs from `main`'s own workflow file and never runs code of the pull request; reviews reach it through `merge-gate-trigger.yml`.
 - Every review thread has to be resolved, and the `Tests` workflow has to pass on all three systems, too. Pull requests are squashed.
 - Reply to CodeRabbit in the thread (`@coderabbitai`) when a finding is wrong; it answers there.
-- Only the version commit of the release workflow goes to `main` directly, pushed with a deploy key (secret `RELEASE_DEPLOY_KEY`) that the ruleset lets through. Its tag starts the release.
+- Only the version commit of the release workflow goes to `main` directly, pushed with a deploy key that the ruleset lets through. The key is a secret of the environment `release`, which only `main` may use, so no pull request's workflow can reach it.
 
 ## Releasing
 Every push to `main` is a release (`.github/workflows/main.yml`): the version in `Cargo.toml` goes up by one patch step, is committed back as "Version X.Y.Z" and tagged, and the `Release` workflow builds all three platforms plus the Windows installer, writes `SHA256SUMS.txt` and publishes the release. Players get it through the in-app updater.
@@ -69,7 +69,7 @@ Every push to `main` is a release (`.github/workflows/main.yml`): the version in
 - `[minor]` or `[major]` in a commit message of the push raises that part of the version instead. A merged pull request is one commit with the pull request's title and description as its message.
 - `[skip release]` in a commit message of the push makes no release.
 - Pull the version commit (`git pull`) before working on.
-- Running `Release` by hand from the Actions tab only builds, without publishing; it can be limited to Windows. A tag `vX.Y.Z` pushed by hand still publishes as before.
+- If the release of a version failed, run `Release` by hand from the Actions tab with its tag (`vX.Y.Z`); that publishes it. Without a tag it only builds, without publishing, and can be limited to Windows.
 
 The updater can only reach releases of a public repository.
 
