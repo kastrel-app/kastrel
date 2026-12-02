@@ -1,0 +1,61 @@
+# The status "Owner OK and CodeRabbit" on a pull request's newest commit, which main requires
+# (repository ruleset). It is successful only when both approved that very commit:
+# - CodeRabbit, with an approving review;
+# - the owner (OWNER below), with an approving review, or with a comment that is just "/ok" on
+#   their own pull requests, which GitHub does not let them approve. A comment counts only when
+#   written after the newest commit.
+# Any new push needs both again.
+name: Merge gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted, dismissed]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  OWNER: Leftwitch
+  CONTEXT: Owner OK and CodeRabbit
+
+jobs:
+  gate:
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+      pull-requests: read
+    steps:
+      - name: Check both approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          head=$(gh api "repos/$repo/pulls/$PR" --jq .head.sha)
+          export PUSHED; PUSHED=$(gh api "repos/$repo/commits/$head" --jq .commit.committer.date)
+          # each reviewer's last review that approved, asked for changes or was dismissed: "login state commit"
+          reviews=$(gh api "repos/$repo/pulls/$PR/reviews" --paginate --jq '.[] | select(.state != "COMMENTED") | .user.login + " " + .state + " " + .commit_id')
+          latest() { awk -v who="$1" '$1 == who { s = $2 " " $3 } END { print s }' <<< "$reviews"; }
+          coderabbit=no
+          [ "$(latest 'coderabbitai[bot]')" = "APPROVED $head" ] && coderabbit=yes
+          owner=no
+          [ "$(latest "$OWNER")" = "APPROVED $head" ] && owner=yes
+          if [ "$owner" = no ]; then
+            oks=$(gh api "repos/$repo/issues/$PR/comments" --paginate \
+              --jq '.[] | select(.user.login == env.OWNER and (.body | test("^[[:space:]]*/ok[[:space:]]*$")) and .created_at > env.PUSHED) | .id' | wc -l)
+            [ "$oks" -gt 0 ] && owner=yes
+          fi
+          echo "commit $head: CodeRabbit $coderabbit, $OWNER $owner"
+          if [ "$coderabbit" = yes ] && [ "$owner" = yes ]; then
+            state=success; text="Approved by $OWNER and CodeRabbit"
+          else
+            state=pending; text="Waiting for:"
+            [ "$coderabbit" = no ] && text="$text CodeRabbit"
+            [ "$owner" = no ] && text="$text $OWNER (approve, or comment /ok)"
+          fi
+          gh api "repos/$repo/statuses/$head" -f state="$state" -f context="$CONTEXT" -f description="$text" > /dev/null

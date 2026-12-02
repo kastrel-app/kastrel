@@ -1,0 +1,105 @@
+# Claude works through CodeRabbit's review of a pull request: fixes what is right, answers in the
+# thread where a finding is wrong, and pushes to the pull request's branch. CodeRabbit reviews that
+# push again, and so on until it approves. After ten rounds Claude stops and leaves it to a person.
+#
+# Needs the Claude GitHub App on the repository (its token pushes, so the push starts the Tests
+# workflow and a new CodeRabbit review) and the secret CLAUDE_CODE_OAUTH_TOKEN. Commits carry the
+# maintainer's name, as all commits here do.
+name: Claude fixes review findings
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+concurrency:
+  group: claude-fix-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    if: >-
+      github.event.review.user.login == 'coderabbitai[bot]' &&
+      github.event.review.state != 'approved' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.state == 'open'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    env:
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Count the rounds
+        id: rounds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rounds=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --paginate \
+            --jq '.[] | select(.user.login == "coderabbitai[bot]" and .state != "APPROVED") | .id' | wc -l)
+          echo "round $rounds"
+          if [ "$rounds" -gt 10 ]; then
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "Ten rounds of fixes and reviews have not settled this. Claude stops here; it needs a person to look at it."
+            echo "stop=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.rounds.outputs.stop != 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.rounds.outputs.stop != 'true'
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.rounds.outputs.stop != 'true'
+
+      - name: Install Linux packages
+        if: steps.rounds.outputs.stop != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev libvulkan1
+
+      - uses: anthropics/claude-code-action@v1
+        if: steps.rounds.outputs.stop != 'true'
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: "coderabbitai[bot]"
+          bot_id: "8685121"
+          bot_name: "Leftwitch"
+          settings: '{"includeCoAuthoredBy": false, "attribution": {"commit": "", "pr": ""}}'
+          prompt: |
+            REPO: ${{ github.repository }}
+            PULL REQUEST: ${{ github.event.pull_request.number }}
+            BRANCH: ${{ github.event.pull_request.head.ref }}
+            REVIEW: ${{ github.event.review.html_url }}
+
+            CodeRabbit has reviewed this pull request. Work through its findings: every unresolved
+            review thread of coderabbitai[bot], and the actionable comments and nitpicks listed in
+            its review. Read them with `gh pr view` and `gh api` (reviews, review comments).
+
+            Before changing anything, read docs/DEVELOPMENT.md and .coderabbit.yaml: they hold the
+            rules of this project.
+
+            For each finding:
+            - If it is right, fix it in the code. Behaviour changes need tests (src/tests/ of the
+              crate); CI fails below 95 % of the lines covered on any system.
+            - If it is wrong, change nothing and reply in its thread with the reason, briefly.
+            - Then reply in the thread with one short line on what you did. Do not resolve threads
+              yourself; CodeRabbit resolves them when its next review sees the fix.
+
+            Build and test what you touched (`cargo test -p kastrel-core`, `cargo test -p kastrel`
+            for the app; the app tests take a few minutes). Commit with plain English messages: no
+            AI attribution, no Co-Authored-By lines, no em or en dashes. Push to the branch above.
+            Do not change anything under .github/workflows.
+          claude_args: |
+            --max-turns 120
+            --allowedTools "Read,Write,Edit,Glob,Grep,Bash(cargo:*),Bash(git:*),Bash(gh pr:*),Bash(gh api:*)"
