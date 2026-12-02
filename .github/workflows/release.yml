@@ -80,6 +80,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig1-dev libfreetype6-dev libvulkan1
 
+      # Kastrel embeds the Archipelago bridge plugin: the release takes it from its sources here,
+      # never the copy in the repository (that one is only for builds on a developer's machine)
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build the Archipelago bridge
+        shell: bash
+        run: |
+          dotnet build bridge/KastrelArchipelagoBridge.csproj -c Release -nologo
+          cp bridge/bin/Release/net35/KastrelArchipelagoBridge.dll crates/core/assets/KastrelArchipelagoBridge.dll
+
       - name: Build and package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

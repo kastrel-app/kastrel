@@ -1,5 +1,6 @@
 # Every test of the workspace (core and the headless app UI) on Windows, Linux and macOS, with
-# coverage: a failing test or less than 95 % of the lines covered fails the run.
+# coverage: a failing test or less than 95 % of the lines covered fails the run. Also the
+# Archipelago bridge plugin's own checks.
 #
 # Runs on every push to a branch other than main, and from release.yml before anything is
 # published (main itself is tested by the release).
@@ -26,6 +27,27 @@ env:
   KASTREL_UPDATE_REPO: ""
 
 jobs:
+  # the Archipelago bridge plugin (bridge/): builds it and runs the bundled recipes through it
+  # against stand-ins of the mods. Its checks run on .NET Framework, so on Windows.
+  bridge:
+    name: Archipelago bridge
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build
+        run: dotnet build bridge/KastrelArchipelagoBridge.csproj -c Release -nologo
+
+      - name: Recipe checks
+        run: dotnet run --project bridge/tests/BridgeTests.csproj -c Release
+
   test:
     name: Tests and coverage (${{ matrix.name }})
     strategy:

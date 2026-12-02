@@ -75,7 +75,7 @@ For games without an entry the recipes below still apply. Kastrel does not talk 
 
 To support another game, read its Archipelago mod's source, add a recipe, raise `revision`, and add stand-ins for the classes the recipe touches to `bridge/tests/Program.cs`. Set `tested` to true once someone has seen it work in the game. Released versions download the list from the `main` branch, so a recipe reaches players without a new release.
 
-The bridge is a single .NET 3.5 plugin without references to any game. After changing it, run `bridge/build.ps1` (needs the .NET SDK): it builds, runs the recipe checks and copies the DLL to `crates/core/assets/`, from where Kastrel embeds it. Commit that DLL together with the source.
+The bridge is a single .NET 3.5 plugin without references to any game. After changing it, run `bridge/build.ps1` (needs the .NET SDK): it builds, runs the recipe checks and copies the DLL to `crates/core/assets/`, from where Kastrel embeds it. Commit that DLL together with the source; it serves builds on your own machine. The `Tests` workflow runs the recipe checks on every push, and a release builds the DLL from the sources itself, so what players get always matches the code. The adapters that replace the bridge game by game live in [archipelago-connect](https://github.com/kastrel-app/archipelago-connect), with their own tests and pipeline.
 
 `cargo run -p kastrel-core --example ap_probe -- <host> <port> [slot] [password] [--watch]` looks at a room from the command line, and `--example ap_proxy -- <host> <port> <slot> [password] [local port]` runs the proxy on its own. Pointing `ap_probe` at the proxy tests the whole path without a game.
 
