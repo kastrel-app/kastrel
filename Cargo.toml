@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/app"]
 
 [workspace.package]
-version = "0.3.129"
+version = "0.3.130"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/kastrel-app/kastrel"
