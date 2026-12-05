@@ -4222,7 +4222,7 @@ dependencies = [
 
 [[package]]
 name = "kastrel"
-version = "0.3.678"
+version = "0.3.679"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4246,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "kastrel-core"
-version = "0.3.678"
+version = "0.3.679"
 dependencies = [
  "base64 0.22.1",
  "chrono",
