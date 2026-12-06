@@ -640,7 +640,7 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                     (Delivery::Manual, true, _) => tr("Connect in the game yourself, with these values:"),
                     (Delivery::Manual, false, _) => tr("Kastrel has no recipe for this game yet. Connect in the game as its Archipelago mod describes. The companion window works anyway."),
                 };
-                let mut info = card(&p).p_3().flex().flex_col().gap_2().child(div().flex().items_start().gap_2().child(icon(IconName::Plug).size_4().flex_shrink_0().text_color(p.muted)).child(div().flex_1().text_xs().child(text)));
+                let mut info = card(&p).p_3().flex().flex_col().gap_2().child(div().flex().items_start().gap_2().child(icon(IconName::Plug).size_4().flex_shrink_0().text_color(p.muted)).child(div().flex_1().min_w_0().text_xs().child(text)));
                 if delivery == Delivery::Manual && !joining && e.is_complete() {
                     if let Some(r) = &recipe {
                         for (i, line) in r.manual_lines(&ap::game_side(e)).into_iter().enumerate() {
