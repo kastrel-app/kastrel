@@ -32,12 +32,13 @@ jobs:
     outputs:
       tag: ${{ steps.bump.outputs.tag }}
     steps:
+      # stops the job when the event cannot be read, so no release starts by mistake
       - name: Releases this push?
         id: wanted
-        env:
-          EVENT: ${{ github.event_path }}
         run: |
-          if jq -r '.commits[].message' "$EVENT" | grep -qiF '[skip release]'; then
+          set -euo pipefail
+          messages=$(jq -r '.commits[].message' "$GITHUB_EVENT_PATH")
+          if grep -qiF '[skip release]' <<< "$messages"; then
             echo "skipped by [skip release]"
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
