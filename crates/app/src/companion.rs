@@ -198,7 +198,8 @@ pub struct Companion {
     /// A viewer login of Kastrel's own, where the game does not connect on this computer.
     _viewer: Option<Session>,
     target: Target,
-    /// Port of the local proxy, if the game of this profile connects through Kastrel.
+    /// Port of the local proxy, if the game of this profile connects through Kastrel. Without
+    /// it, Kastrel's own login is the connection, not a stand-in until the game connects.
     proxy_port: Option<u16>,
     /// Tells the proxy that this window is open, so it keeps the data coming before the game runs.
     _watch: Option<Watch>,
@@ -425,7 +426,9 @@ fn quiet(p: &Palette, ic: IconName, text: impl Into<SharedString>) -> Div {
 
 impl Companion {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(target: Target, cache: PathBuf, through_proxy: Option<(Feed, u16, Watch)>, pal: Palette, title: String, game_art: GameArt, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `through_proxy`: the room as Kastrel's proxy sees it, with the port the game connects to
+    /// if it connects on this computer (not when the player only joins the host's lobby).
+    pub fn new(target: Target, cache: PathBuf, through_proxy: Option<(Feed, Option<u16>, Watch)>, pal: Palette, title: String, game_art: GameArt, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Write to everyone…")));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search an item…")));
         cx.subscribe_in(&chat, window, |this, input, ev: &InputEvent, window, cx| {
@@ -462,7 +465,7 @@ impl Companion {
         })
         .detach();
         let (feed, viewer, proxy_port, watch) = match through_proxy {
-            Some((feed, port, watch)) => (feed, None, Some(port), Some(watch)),
+            Some((feed, port, watch)) => (feed, None, port, Some(watch)),
             None => {
                 let s = Session::start(target.clone(), cache);
                 (s.feed(), Some(s), None, None)
@@ -637,14 +640,15 @@ impl Companion {
         let (dot, label, busy): (Hsla, String, bool) = match &st.status {
             Status::Connected if viewer => (p.info, tr("Watching").into(), false),
             Status::Connected => (p.accent, tr("Connected").into(), false),
-            Status::Waiting => (p.warning, tr("Waiting for the game").into(), true),
-            Status::Connecting => (p.warning, tr("Connecting…").into(), true),
+            Status::Waiting if self.proxy_port.is_some() => (p.warning, tr("Waiting for the game").into(), true),
+            // no game to wait for: Kastrel's own login is on its way
+            Status::Waiting | Status::Connecting => (p.warning, tr("Connecting…").into(), true),
             Status::Reconnecting(_) => (p.warning, tr("Reconnecting…").into(), true),
             Status::Failed(_) => (p.danger, tr("Not connected").into(), false),
         };
         let problem = match &st.status {
             Status::Failed(e) => Some(error_text(e)),
-            Status::Waiting => Some(format!("{} 127.0.0.1:{}", tr("Start the game and host. It connects through Kastrel at"), self.proxy_port.unwrap_or(0))),
+            Status::Waiting => self.proxy_port.map(|port| format!("{} 127.0.0.1:{port}", tr("Start the game and host. It connects through Kastrel at"))),
             Status::Connected if viewer => Some(tr("Kastrel is watching for now. As soon as the game connects, it takes over.").to_string()),
             _ => None,
         };

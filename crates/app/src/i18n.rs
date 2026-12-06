@@ -811,7 +811,7 @@ static DE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("I join a friend", "Ich trete bei"),
         ("Your game connects to Archipelago. Your friends just join your lobby.", "Dein Spiel verbindet sich mit Archipelago. Deine Freunde treten einfach deiner Lobby bei."),
         ("The host's game is connected. Yours stays out of it, so nothing is sent twice.", "Das Spiel des Hosts ist verbunden. Deins hält sich raus, damit nichts doppelt gesendet wird."),
-        ("You join a friend, so your game does not connect. The companion window still shows everything.", "Du trittst bei, deshalb verbindet sich dein Spiel nicht. Das Begleitfenster zeigt trotzdem alles."),
+        ("You join a friend, so your game does not connect. The overlay and the companion window still show everything.", "Du trittst bei, deshalb verbindet sich dein Spiel nicht. Overlay und Begleitfenster zeigen trotzdem alles."),
         ("Kastrel connects the game by itself as soon as you host.", "Kastrel verbindet das Spiel von selbst, sobald du hostest."),
         ("The connection menu in the game is already filled in. You only click Connect there.", "Das Verbindungsmenü im Spiel ist schon ausgefüllt. Du klickst dort nur noch auf Connect."),
         ("Connect in the game yourself, with these values:", "Verbinde dich im Spiel selbst, mit diesen Werten:"),

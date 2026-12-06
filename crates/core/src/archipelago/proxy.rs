@@ -131,6 +131,8 @@ impl Proxy {
                         Err(_) => std::thread::sleep(Duration::from_millis(80)),
                     }
                 }
+                // the viewer leaves with the proxy
+                ctx.viewer_stop.store(true, Ordering::Relaxed);
             })
             .map_err(|e| net_err("Local proxy", e))?;
         Ok(Self { feed: Feed { shared, cmd: say }, port, target, games, watchers })

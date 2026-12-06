@@ -432,9 +432,19 @@ fn the_proxy_follows_the_profile(cx: &mut TestAppContext) {
         w.running = None;
         w.ensure_proxy();
         assert_eq!(w.proxy.as_ref().unwrap().target.slot, "Mag");
-        // joining a friend: the game does not connect here
+        // joining a friend: the same proxy, only the game is not pointed at it any more
+        let (own, feed) = (w.ap.proxy_port, w.proxy.as_ref().unwrap().feed());
+        assert!(w.ap_bridge_active(), "hosting: the game is told where to connect");
         w.save_ap(ApProfile { role: Role::Join, ..w.ap.clone() }, cx);
-        assert!(w.proxy.is_none());
+        let p = w.proxy.as_ref().unwrap();
+        assert!(p.feed().same_as(&feed) && p.port == own && w.ap.proxy_port == own);
+        assert!(!w.ap_bridge_active(), "joining: the game stays out of it");
+        // the game starts: Kastrel stays logged in until it closes
+        assert!(w.ap_watch_while_playing().is_some());
+        // hosting again: still the same proxy, and the game is pointed at it
+        w.save_ap(ApProfile { role: Role::Host, ..w.ap.clone() }, cx);
+        assert!(w.proxy.as_ref().unwrap().feed().same_as(&feed));
+        assert!(w.ap_bridge_active());
     });
     // no game: nothing to do
     with(&mut vcx, &ws, |w, _, _| {
@@ -458,6 +468,7 @@ fn running(w: &Workspace) -> RunningGame {
         profile_dir: w.profile_dir(),
         played: Duration::ZERO,
         last_alive: None,
+        _ap_watch: None,
     }
 }
 
@@ -525,6 +536,22 @@ fn the_overlay_key_calls_up_the_overlay_of_the_room(cx: &mut TestAppContext) {
         assert!(w.overlay_key_error.is_some());
         assert!(w.deathlink_notes());
     });
+    // joining a friend: the game does not connect here, the overlay is there all the same
+    with(&mut vcx, &ws, |w, _, cx| {
+        w.running = None;
+        w.save_ap(ApProfile { role: Role::Join, ..w.ap.clone() }, cx);
+        assert!(w.proxy.is_some());
+    });
+    let before = with(&mut vcx, &ws, |w, _, _| w.overlay.as_ref().unwrap().1.clone());
+    with(&mut vcx, &ws, |w, _, cx| w.overlay_key_pressed(cx));
+    assert!(with(&mut vcx, &ws, |w, _, _| w.overlay.as_ref().is_some_and(|o| o.1 == before)), "the same room, the same overlay");
+    with(&mut vcx, &ws, |w, _, cx| {
+        w.running = Some(running(w));
+        // the overlay took the front when it came up; the player is back in the game
+        desktop(|d| d.front = Some(GAME));
+        assert!(w.overlay_start_hint(&[4242], cx), "the note about the key");
+    });
+
     // not an overlay profile any more: the key is released, unless the game still runs
     with(&mut vcx, &ws, |w, _, cx| {
         w.set_value(Level::App, kastrel_core::settings::Key::CompanionForm, kastrel_core::settings::Value::Text("window".into()), cx);

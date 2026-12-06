@@ -108,6 +108,9 @@ pub struct RunningGame {
     /// Time played that is not written down yet, and when the game was last seen running.
     pub played: Duration,
     pub last_alive: Option<Instant>,
+    /// Keeps Kastrel's connection to the room up while an Archipelago game runs (see
+    /// [`Workspace::ap_watch_while_playing`]).
+    pub _ap_watch: Option<kastrel_core::archipelago::proxy::Watch>,
 }
 
 pub struct Workspace {
@@ -215,9 +218,9 @@ pub struct Workspace {
     /// game or the profile.
     pub overlay_key_recording: Option<Level>,
     pub overlay_key_focus: FocusHandle,
-    /// The DeathLink note showing right now, and the deaths already noted (proxy port, count).
+    /// The DeathLink note showing right now, and the deaths already noted (whose proxy, count).
     pub death_note: Option<AnyWindowHandle>,
-    pub deaths_seen: (u16, usize),
+    pub deaths_seen: (Option<kastrel_core::archipelago::client::Feed>, usize),
     /// The overlay over the game, and the room it shows.
     pub overlay: Option<(AnyWindowHandle, Entity<crate::companion::Companion>, kastrel_core::archipelago::client::Target)>,
     /// Redraw the whole window (open dialogs included) on the next frame.
@@ -365,7 +368,7 @@ impl Workspace {
             overlay_key_focus,
             overlay: None,
             death_note: None,
-            deaths_seen: (0, 0),
+            deaths_seen: (None, 0),
             needs_refresh: false,
         };
         cx.observe_window_bounds(window, |this, window, _| {
@@ -640,7 +643,8 @@ impl Workspace {
                 }
             }
             Msg::GameLaunched { game } => {
-                self.running = Some(RunningGame { game, started: Instant::now(), seen: false, hidden: false, last_check: Instant::now(), hinted: false, profile: self.profile.clone(), profile_dir: self.profile_dir(), played: Duration::ZERO, last_alive: None });
+                let ap_watch = self.ap_watch_while_playing();
+                self.running = Some(RunningGame { game, started: Instant::now(), seen: false, hidden: false, last_check: Instant::now(), hinted: false, profile: self.profile.clone(), profile_dir: self.profile_dir(), played: Duration::ZERO, last_alive: None, _ap_watch: ap_watch });
                 if self.eff().tray_while_playing {
                     self.hide_to_tray();
                 }
@@ -1643,10 +1647,11 @@ impl Workspace {
             return;
         }
         let Some(proxy) = &self.proxy else { return };
-        let (total, latest) = proxy.feed().deaths();
-        // another proxy (another profile): what it saw before does not count as new
-        if self.deaths_seen.0 != proxy.port {
-            self.deaths_seen = (proxy.port, total);
+        let feed = proxy.feed();
+        let (total, latest) = feed.deaths();
+        // another proxy (another profile or room): what it saw before does not count as new
+        if !self.deaths_seen.0.as_ref().is_some_and(|f| f.same_as(&feed)) {
+            self.deaths_seen = (Some(feed), total);
             return;
         }
         if total <= self.deaths_seen.1 {

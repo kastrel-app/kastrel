@@ -6,6 +6,13 @@
     /// `extra` is sent along with the login answer. Returns the port and what clients sent
     /// in their `Connect` packets (name, password, game).
     pub(crate) fn fake_server(extra: Vec<Value>) -> (u16, Arc<Mutex<Vec<(String, String, String)>>>) {
+        fake_server_with(extra, Value::Null)
+    }
+
+    /// [`fake_server`] whose slot has these settings, for clients that ask for them. Like the
+    /// real server, it sends DeathLink deaths (here: one, Mag's) to a connection once it
+    /// carries the DeathLink tag.
+    pub(crate) fn fake_server_with(extra: Vec<Value>, slot_data: Value) -> (u16, Arc<Mutex<Vec<(String, String, String)>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let logins = Arc::new(Mutex::new(vec![]));
@@ -15,6 +22,7 @@
                 let Ok(stream) = stream else { continue };
                 let extra = extra.clone();
                 let seen = seen.clone();
+                let slot_data = slot_data.clone();
                 std::thread::spawn(move || {
                     // the client tries TLS first; that attempt fails the handshake and is dropped
                     let Ok(mut ws) = tungstenite::accept(stream) else { return };
@@ -41,6 +49,9 @@
                                             "players": [{"team": 0, "slot": 1, "alias": "Justin", "name": "Justin", "class": "NetworkPlayer"}, {"team": 0, "slot": 2, "alias": "Mag", "name": "Mag", "class": "NetworkPlayer"}],
                                             "slot_info": {"1": {"name": "Justin", "game": "Lethal Company", "type": 1}, "2": {"name": "Mag", "game": "R.E.P.O", "type": 1}},
                                             "checked_locations": [70], "missing_locations": [71, 72, 73]})];
+                                        if p["slot_data"] == true {
+                                            out[0]["slot_data"] = slot_data.clone();
+                                        }
                                         out.extend(extra.clone());
                                         Value::Array(out)
                                     }
@@ -64,6 +75,9 @@
                                         if id <= 71 { json!({"item": 9, "location": id, "player": 2, "flags": 1, "class": "NetworkItem"}) } else { json!({"item": 7, "location": id, "player": 1, "flags": 0, "class": "NetworkItem"}) }
                                     }).collect();
                                     json!([{"cmd": "LocationInfo", "locations": locations}])
+                                }
+                                "ConnectUpdate" if p["tags"].as_array().is_some_and(|t| t.iter().any(|x| x == "DeathLink")) => {
+                                    json!([{"cmd": "Bounced", "tags": ["DeathLink"], "data": {"time": 1.5, "source": "Mag", "cause": "Mag was crushed"}}])
                                 }
                                 "Say" => json!([{"cmd": "PrintJSON", "type": "Chat", "slot": 1, "team": 0, "message": p["text"], "data": [{"text": format!("Justin: {}", p["text"].as_str().unwrap())}]}]),
                                 _ => continue,
@@ -117,6 +131,42 @@
 
         assert_eq!(probe(&target(port, "Justin", "nope")).unwrap_err().title, "Wrong password");
         assert_eq!(probe(&target(port, "Nobody", "pw")).unwrap_err().title, "Unknown slot name");
+    }
+
+    #[test]
+    fn deathlink_is_read_from_the_slots_settings() {
+        let on = |data: Value| deathlink_on(&json!({"cmd": "Connected", "slot_data": data}));
+        for yes in [json!({"death_link": true}), json!({"death_link": 1}), json!({"DeathLink": "true"}), json!({"deathlink": "on"}), json!({"death_link": 2.0})] {
+            assert!(on(yes.clone()), "{yes}");
+        }
+        for no in [json!({"death_link": false}), json!({"death_link": 0}), json!({"death_link": "off"}), json!({"death_link": "Disabled"}), json!({"death_link": null}), json!({"goal": 1}), json!({}), Value::Null, json!([1])] {
+            assert!(!on(no.clone()), "{no}");
+        }
+        assert!(!deathlink_on(&json!({"cmd": "Connected"})));
+    }
+
+    #[test]
+    fn a_viewer_takes_part_in_deathlink_when_the_slot_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        // DeathLink on: the server sends the deaths along
+        let (port, _) = fake_server_with(vec![], json!({"death_link": 1, "goal": 0}));
+        let s = Session::start(target(port, "Justin", "pw"), tmp.path().to_path_buf());
+        let f = s.feed();
+        wait_until(&f, "a death", |st| st.deaths_total == 1);
+        let (total, latest) = f.deaths();
+        let d = latest.unwrap();
+        assert!(total == 1 && d.source == "Mag" && !d.me && d.cause == "Mag was crushed", "{d:?}");
+        // and hints can be asked for like by anyone else
+        f.say("!hint Shovel");
+        wait_until(&f, "the hint request", |st| st.log.iter().any(|l| l.text().contains("!hint Shovel")));
+
+        // DeathLink off: the login stays a plain viewer
+        let (port, _) = fake_server_with(vec![], json!({"death_link": false}));
+        let s = Session::start(target(port, "Justin", "pw"), tmp.path().to_path_buf());
+        let f = s.feed();
+        wait_until(&f, "connected", |st| st.status == Status::Connected);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(f.deaths().0, 0);
     }
 
     #[test]

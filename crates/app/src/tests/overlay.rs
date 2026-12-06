@@ -99,7 +99,7 @@ fn open(cx: &mut TestAppContext, w: f32, prefs: OverlaySettings) -> Open {
     let (cache, art) = (paths.archipelago_packages(), GameArt::from(&eco, &paths));
     let target = Target { host: "127.0.0.1".into(), port: 1, slot: "Justin".into(), password: String::new() };
     let proxy = Proxy::start(target.clone(), 0, cache.clone()).unwrap();
-    let through = Some((proxy.feed(), proxy.port, proxy.watch()));
+    let through = Some((proxy.feed(), Some(proxy.port), proxy.watch()));
     let watcher = proxy.watcher();
     let pal = Palette::new(true, "", false);
     let (handle, view) = cx
