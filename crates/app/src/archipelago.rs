@@ -96,13 +96,16 @@ impl Workspace {
         self.register_overlay_key();
     }
 
-    /// Have the local proxy running for the current profile if its game connects on this
-    /// computer. The game is pointed at the proxy, which logs in at the real server with the
-    /// profile's slot and password and lets Kastrel read along, so the slot has one connection.
+    /// Have the local proxy running for the current Archipelago profile: Kastrel's connection to
+    /// the room, for the companion, the overlay and the DeathLink notes. Where the game connects
+    /// on this computer it is pointed at the proxy, which logs in at the real server with the
+    /// profile's slot and password, so the slot has one connection. While no game is connected
+    /// through it (not started yet, or this player only joins the host's lobby), the proxy logs
+    /// in as a viewer for as long as someone watches.
     pub fn ensure_proxy(&mut self) {
         let Some(game) = self.game.clone() else { return };
         let recipes = Recipes::current();
-        let wanted = ap::connects_here(&game, &self.ap, &recipes);
+        let wanted = self.ap.enabled && self.ap.is_complete();
         if let Some(p) = &self.proxy {
             let same = wanted && p.target == Target::of(&self.ap) && p.port == self.ap.proxy_port;
             // a game that is running keeps its connection, whatever is selected in Kastrel now
@@ -295,6 +298,12 @@ impl Workspace {
         self.needs_refresh = true;
     }
 
+    /// Where the game connects through `proxy`: its port, if the game connects on this computer
+    /// at all (not when the player only joins the host's lobby).
+    fn game_port(&self, proxy: &Proxy) -> Option<u16> {
+        self.game.as_ref().filter(|g| ap::connects_here(g, &self.ap, &Recipes::current())).map(|_| proxy.port)
+    }
+
     /// Open the companion window for the current profile (replacing an open one).
     pub fn open_companion(&mut self, cx: &mut Context<Self>) {
         let Some(game) = self.game.clone() else { return };
@@ -309,7 +318,7 @@ impl Workspace {
         let cache = self.paths.archipelago_packages();
         self.ensure_proxy();
         // the game's own connection where there is one, otherwise a viewer login
-        let through_proxy = self.proxy.as_ref().filter(|p| p.target == target).map(|p| (p.feed(), p.port, p.watch()));
+        let through_proxy = self.proxy.as_ref().filter(|p| p.target == target).map(|p| (p.feed(), self.game_port(p), p.watch()));
         let pal = self.pal;
         // pictures for the games of the multiworld
         let game_art = crate::companion::GameArt::from(&self.eco, &self.paths);
@@ -625,7 +634,7 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                 let has_bridge = entry.is_some() || recipe.as_ref().and_then(|r| r.bridge.as_ref()).is_some_and(|b| b.supports(g));
                 let joining = e.role == Role::Join && host_only;
                 let text = match (delivery, recipe.is_some(), joining) {
-                    (_, _, true) => tr("You join a friend, so your game does not connect. The companion window still shows everything."),
+                    (_, _, true) => tr("You join a friend, so your game does not connect. The overlay and the companion window still show everything."),
                     (Delivery::Automatic, _, _) => tr("Kastrel connects the game by itself as soon as you host."),
                     (Delivery::Prefilled, _, _) => tr("The connection menu in the game is already filled in. You only click Connect there."),
                     (Delivery::Manual, true, _) => tr("Connect in the game yourself, with these values:"),
@@ -723,6 +732,15 @@ impl Workspace {
         if form == CompanionForm::Overlay && !OVERLAY_AVAILABLE { CompanionForm::Window } else { form }
     }
 
+    /// An Archipelago game is starting: Kastrel keeps up its connection to the room until the
+    /// game closes, so the overlay and the DeathLink notes have it at once. Where the game
+    /// connects through the proxy it takes over; where it does not (the player joins the
+    /// host's lobby), Kastrel's viewer login stays. A login only while the overlay is in view
+    /// would greet the whole multiworld with a join and a leave each time.
+    pub fn ap_watch_while_playing(&self) -> Option<proxy::Watch> {
+        self.proxy.as_ref().map(|p| p.watch())
+    }
+
     /// The key that calls up the overlay for the current game and profile.
     pub fn overlay_hotkey(&self) -> String {
         self.eff().overlay_hotkey
@@ -795,15 +813,19 @@ impl Workspace {
     fn ensure_overlay(&mut self, cx: &mut Context<Self>) -> Option<(AnyWindowHandle, Entity<crate::companion::Companion>)> {
         let proxy = self.proxy.as_ref()?;
         let target = proxy.target.clone();
+        let game_port = self.game_port(proxy);
         if let Some(o) = self.overlay.as_ref().filter(|o| o.2 == target) {
-            return Some((o.0, o.1.clone()));
+            // the same room; whether the game connects here may have changed (host or join)
+            let (handle, view) = (o.0, o.1.clone());
+            view.update(cx, |v, cx| v.set_game_port(game_port, cx));
+            return Some((handle, view));
         }
         // another room than before: a fresh overlay for it
         if let Some((old, _, _)) = self.overlay.take() {
             let _ = old.update(cx, |_, window, _| window.remove_window());
         }
         let proxy = self.proxy.as_ref()?;
-        let through = Some((proxy.feed(), proxy.port, proxy.watch()));
+        let through = Some((proxy.feed(), game_port, proxy.watch()));
         let watcher = proxy.watcher();
         let cache = self.paths.archipelago_packages();
         let pal = self.pal;

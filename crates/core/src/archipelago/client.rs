@@ -104,7 +104,8 @@ pub(crate) fn cmd(p: &Value) -> &str {
     p.get("cmd").and_then(|c| c.as_str()).unwrap_or("")
 }
 
-fn connect_packet(t: &Target, items_handling: u8) -> Value {
+/// `slot_data`: ask for the slot's settings, to tell whether it plays with DeathLink.
+fn connect_packet(t: &Target, items_handling: u8, slot_data: bool) -> Value {
     json!([{
         "cmd": "Connect",
         "password": t.password,
@@ -114,8 +115,20 @@ fn connect_packet(t: &Target, items_handling: u8) -> Value {
         "version": {"major": 0, "minor": 6, "build": 0, "class": "Version"},
         "items_handling": items_handling,
         "tags": ["Tracker"],
-        "slot_data": false,
+        "slot_data": slot_data,
     }])
+}
+
+/// The slot plays with DeathLink, as its settings say. Worlds name the option `death_link`
+/// (most), `deathlink` or `DeathLink`, and give it as a bool, a number or a word.
+pub(crate) fn deathlink_on(connected: &Value) -> bool {
+    let Some(data) = connected.get("slot_data").and_then(|d| d.as_object()) else { return false };
+    data.iter().filter(|(k, _)| k.replace('_', "").eq_ignore_ascii_case("deathlink")).any(|(_, v)| match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.),
+        Value::String(s) => !["", "0", "false", "off", "no", "disabled", "none"].contains(&s.trim().to_lowercase().as_str()),
+        _ => false,
+    })
 }
 
 pub(crate) fn refused(p: &Value, slot: &str) -> Error {
@@ -170,7 +183,7 @@ pub fn probe(t: &Target) -> Result<Probe> {
         ..Default::default()
     };
     if !t.slot.is_empty() {
-        send(&mut ws, connect_packet(t, 0))?;
+        send(&mut ws, connect_packet(t, 0, false))?;
         let (reply, _) = wait_for(&mut ws, &["Connected", "ConnectionRefused"], None)?;
         if cmd(&reply) == "ConnectionRefused" {
             ws.close();
@@ -534,6 +547,11 @@ impl Feed {
     }
 
     /// Changes whenever the state changed; lets the UI skip redraws.
+    /// Both feeds come from the same connection.
+    pub fn same_as(&self, other: &Feed) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     pub fn revision(&self) -> u64 {
         self.shared.revision.load(Ordering::Relaxed)
     }
@@ -734,7 +752,8 @@ impl Tracker {
                 });
             }
             // DeathLink: someone died. The server only sends this to connections that take part,
-            // that is the game's own connection when DeathLink is on in its mod.
+            // that is the game's own connection when DeathLink is on in its mod, or Kastrel's
+            // viewer login when the slot's settings have DeathLink on (see [`deathlink_on`]).
             "Bounced" if p.get("tags").and_then(|t| t.as_array()).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("DeathLink"))) => {
                 let data = p.get("data").cloned().unwrap_or(Value::Null);
                 let text = |k: &str| data.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
@@ -916,11 +935,17 @@ fn session(target: &Target, cache_dir: &Path, shared: &Arc<Shared>, rx: &Receive
         let (dp, _) = retry!(wait_for(&mut ws, &["DataPackage"], Some(stop)));
         tracker.data_package(&dp);
     }
-    retry!(send(&mut ws, connect_packet(target, 0b111)));
+    retry!(send(&mut ws, connect_packet(target, 0b111, true)));
     let (connected, mut queued) = retry!(wait_for(&mut ws, &["Connected", "ConnectionRefused"], Some(stop)));
     if cmd(&connected) == "ConnectionRefused" {
         ws.close();
         return End::Fatal(refused(&connected, &target.slot));
+    }
+    // With DeathLink on, the server sends deaths only to connections that carry its tag. A
+    // player who joins the host's lobby has no game connection of their own, so Kastrel takes
+    // the deaths in: their game dies along through the host's.
+    if deathlink_on(&connected) {
+        retry!(send(&mut ws, json!([{"cmd": "ConnectUpdate", "tags": ["Tracker", "DeathLink"]}])));
     }
     let keys = tracker.connected(&connected);
     retry!(send(&mut ws, json!([{"cmd": "Get", "keys": keys}, {"cmd": "SetNotify", "keys": keys}])));

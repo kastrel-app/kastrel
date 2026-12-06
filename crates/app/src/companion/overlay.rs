@@ -150,6 +150,14 @@ impl Companion {
         self
     }
 
+    /// The profile now hosts or joins: whether its game connects through Kastrel, and where.
+    pub fn set_game_port(&mut self, port: Option<u16>, cx: &mut Context<Self>) {
+        if self.proxy_port != port {
+            self.proxy_port = port;
+            cx.notify();
+        }
+    }
+
     pub fn is_overlay(&self) -> bool {
         self.overlay.is_some()
     }
