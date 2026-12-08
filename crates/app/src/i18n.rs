@@ -818,6 +818,7 @@ static DE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Kastrel has no recipe for this game yet. Connect in the game as its Archipelago mod describes. The companion window works anyway.", "Für dieses Spiel kennt Kastrel noch kein Rezept. Verbinde dich im Spiel so, wie es die Archipelago-Mod beschreibt. Das Begleitfenster funktioniert trotzdem."),
         ("Connect the game automatically", "Spiel automatisch verbinden"),
         ("Automatic connecting for this game is new and not confirmed by players yet. If it does not work, connect in the game as usual.", "Das automatische Verbinden ist für dieses Spiel neu und noch nicht von Spielern bestätigt. Falls es nicht klappt, verbinde dich im Spiel wie gewohnt."),
+        ("Automatic connecting for this game has not been tried in the game yet. If it does not connect, connect in the game as usual.", "Das automatische Verbinden wurde für dieses Spiel noch nicht im Spiel ausprobiert. Verbindet es sich nicht, verbinde dich wie gewohnt im Spiel."),
         ("Save and open companion", "Speichern und Begleitfenster öffnen"),
         ("Enter the Archipelago connection first.", "Trag zuerst die Archipelago-Verbindung ein."),
         ("Connected", "Verbunden"),

@@ -49,6 +49,10 @@ pub struct Entry {
     pub mod_name: String,
     /// Only the lobby host connects; joining players get the connection from the host.
     pub host_only: bool,
+    /// The adapter passed its tests against the real mod, but nobody has played the game
+    /// through Kastrel with it yet. Only in the index when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub untested: bool,
     /// Version of the mod the companions were last checked against.
     pub mod_version: String,
     pub companions: Vec<Companion>,

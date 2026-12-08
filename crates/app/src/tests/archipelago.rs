@@ -89,6 +89,8 @@ fn brotato_index() -> String {
         archipelago_game: "Brotato".into(),
         mod_name: "AP-Brotato".into(),
         host_only: true,
+        // untested changes nothing but a note, so every test can share it
+        untested: true,
         mod_version: "1.0.0".into(),
         companions: vec![ConnectCompanion::Thunderstore { package: "Owner-Helper".into() }, ConnectCompanion::Kastrel(ours)],
     };
@@ -400,6 +402,36 @@ fn the_archipelago_mod_is_installed_with_the_profile(cx: &mut TestAppContext) {
         // saving again while it installs queues nothing new
         w.save_ap(complete(38281), cx);
         assert!(w.jobs.iter().filter(|j| j.title.contains("Brotato")).count() == 1, "{jobs}");
+    });
+}
+
+#[gpui::test]
+fn an_untested_game_gets_a_note(cx: &mut TestAppContext) {
+    use crate::archipelago::untested_note;
+    // the decision: only an entry marked untested has the note
+    let tested = Entry { archipelago_game: "Brotato".into(), mod_name: "AP-Brotato".into(), ..Default::default() };
+    let untested = Entry { untested: true, ..tested.clone() };
+    assert!(untested_note(Some(&untested)).is_some_and(|n| n.contains("not been tried") && !n.contains('—') && !n.contains(" - ")));
+    assert!(untested_note(Some(&tested)).is_none());
+    assert!(untested_note(None).is_none());
+    // Brotato's entry is untested: the dialog shows the note under automatic connecting
+    let f = brotato();
+    let (ws, mut vcx) = open(&f, cx);
+    assert!(with(&mut vcx, &ws, |w, _, _| w.ap_untested_note()).is_some());
+    let desc = with(&mut vcx, &ws, |w, _, _| w.ap_room_desc());
+    assert!(desc.starts_with("This profile does not play") && desc.ends_with("connect in the game as usual."), "{desc}");
+    with(&mut vcx, &ws, |w, _, cx| w.save_ap(complete(38281), cx));
+    big(&mut vcx);
+    dialog(&mut vcx, &ws);
+    assert!(find(&mut vcx, "\"ap-auto\"").is_some(), "automatic connecting is offered as for any game");
+    assert!(click_id(&mut vcx, "\"ap-cancel\""));
+    // the settings row says it too
+    let desc = with(&mut vcx, &ws, |w, _, _| w.ap_room_desc());
+    assert!(desc.contains("\"Justin\". ") && desc.ends_with(untested_note(Some(&untested)).unwrap()), "{desc}");
+    // no game, so no entry: no note
+    with(&mut vcx, &ws, |w, _, _| {
+        w.game = None;
+        assert!(w.ap_entry().is_none() && w.ap_untested_note().is_none());
     });
 }
 

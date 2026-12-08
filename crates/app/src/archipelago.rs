@@ -150,6 +150,29 @@ impl Workspace {
         connect::Index::current().entry_for(g).cloned()
     }
 
+    /// The note for a game whose automatic connecting nobody has played yet.
+    pub fn ap_untested_note(&self) -> Option<&'static str> {
+        untested_note(self.ap_entry().as_ref())
+    }
+
+    /// What the settings row "Archipelago room" says about the profile's room.
+    pub fn ap_room_desc(&self) -> String {
+        let ap = &self.ap;
+        let supported = self.ap_recipe().is_some() || self.ap_entry().is_some();
+        let desc = if ap.enabled && !ap.host.is_empty() {
+            format!("{} {}:{} · {} \"{}\"", tr("Plays in the room at"), ap.host, ap.port, tr("slot"), ap.slot)
+        } else if supported {
+            tr("This profile does not play in an Archipelago room. Set it up to connect the game and use the companion.").to_string()
+        } else {
+            tr("Kastrel does not know how to connect this game to Archipelago yet. You can still enter a room to follow it in the companion.").to_string()
+        };
+        match self.ap_untested_note() {
+            Some(note) if desc.ends_with('.') => format!("{desc} {note}"),
+            Some(note) => format!("{desc}. {note}"),
+            None => desc,
+        }
+    }
+
     /// Thunderstore name of the game's Archipelago mod: from the Connect index, else the recipe.
     pub fn ap_mod_name(&self) -> Option<String> {
         self.ap_entry().map(|e| e.mod_name).or_else(|| self.ap_recipe().map(|r| r.package)).filter(|n| !n.is_empty())
@@ -373,6 +396,11 @@ fn choice(id: &'static str, p: &Palette, selected: bool, ic: IconName, title: &'
         .child(div().text_xs().text_color(p.muted).child(body))
 }
 
+/// The note under automatic connecting when the game's Connect entry is untested, else none.
+pub(crate) fn untested_note(entry: Option<&connect::Entry>) -> Option<&'static str> {
+    entry.filter(|e| e.untested).map(|_| tr("Automatic connecting for this game has not been tried in the game yet. If it does not connect, connect in the game as usual."))
+}
+
 /// Archipelago settings of the current profile.
 pub fn dialog(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| dialog_now(ws, window, cx));
@@ -470,6 +498,7 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
         let f = form.borrow().clone();
         let recipe = w.ap_recipe();
         let entry = w.ap_entry();
+        let untested = untested_note(entry.as_ref());
         let game = w.game.clone();
         let running = w.ap_check.running;
         let outcome = w.ap_check.outcome.clone();
@@ -667,6 +696,9 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                     }));
                     if entry.is_none() && recipe.as_ref().is_some_and(|r| !r.tested) && f.auto_connect {
                         info = info.child(div().text_xs().text_color(p.dim).child(tr("Automatic connecting for this game is new and not confirmed by players yet. If it does not work, connect in the game as usual.")));
+                    }
+                    if let Some(note) = untested.filter(|_| f.auto_connect) {
+                        info = info.child(div().min_w_0().text_xs().text_color(p.dim).child(note));
                     }
                 }
                 body = body.child(info);

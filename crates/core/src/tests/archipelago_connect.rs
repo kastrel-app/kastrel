@@ -44,6 +44,29 @@
         assert!(e.host_only);
         assert_eq!(e.companion_names(), vec!["Kastrel-APLC_Autoconnect".to_string(), "Someone-Other".to_string()]);
         assert!(matches!(&e.companions[0], Companion::Kastrel(p) if p.version == "1.0.0"));
+        assert!(!e.untested, "without the field the game is confirmed");
+    }
+
+    #[test]
+    fn untested_games_are_marked() {
+        let text = INDEX.replace("\"hostOnly\": true,", "\"hostOnly\": true,\n      \"untested\": true,");
+        let i: Index = serde_json::from_str(&text).unwrap();
+        let e = &i.games["lethal-company"];
+        assert!(e.untested);
+        assert!(e.host_only && e.mod_name == "APLC-APLC", "the other fields read as before");
+        // round trip keeps it, and a confirmed game leaves the field out
+        let back: Index = serde_json::from_str(&serde_json::to_string(&i).unwrap()).unwrap();
+        assert_eq!(back, i);
+        let confirmed: Index = serde_json::from_str(INDEX).unwrap();
+        let json = serde_json::to_string(&confirmed).unwrap();
+        assert!(!json.contains("untested"));
+        assert_eq!(serde_json::from_str::<Index>(&json).unwrap(), confirmed);
+        // the signature is over the bytes, the field changes nothing about that
+        use ring::signature::KeyPair;
+        let k = key();
+        let pk: [u8; 32] = k.public_key().as_ref().try_into().unwrap();
+        let sig = k.sign(text.as_bytes());
+        assert_eq!(Index::parse_signed_with(&pk, text.as_bytes(), sig.as_ref()).unwrap(), i);
     }
 
     #[test]
