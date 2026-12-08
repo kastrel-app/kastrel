@@ -46,6 +46,18 @@ fn find(vcx: &mut VisualTestContext, id: &str) -> Option<Point<Pixels>> {
     controls(vcx).into_iter().find(|(k, _)| k.contains(id)).map(|(_, at)| at)
 }
 
+/// Whether the window's last frame painted `text` where it can be seen.
+fn shows(vcx: &mut VisualTestContext, text: &str) -> bool {
+    vcx.update(|window, _| gpui_kit::base::test_support::texts(window).iter().any(|t| t.visible() && t.text() == text))
+}
+
+/// Close every open dialog: the profile's, and the errors a save without Thunderstore brings up.
+fn close(vcx: &mut VisualTestContext) {
+    vcx.update(|window, cx| gpui_kit::component::WindowExt::close_all_dialogs(window, cx));
+    settle(vcx);
+    assert!(!vcx.update(dialog_open), "a dialog stayed open");
+}
+
 fn click(vcx: &mut VisualTestContext, at: Point<Pixels>) {
     vcx.simulate_click(at, Modifiers::default());
     settle(vcx);
@@ -420,11 +432,20 @@ fn an_untested_game_gets_a_note(cx: &mut TestAppContext) {
     assert!(with(&mut vcx, &ws, |w, _, _| w.ap_untested_note()).is_some());
     let desc = with(&mut vcx, &ws, |w, _, _| w.ap_room_desc());
     assert!(desc.starts_with("This profile does not play") && desc.ends_with("connect in the game as usual."), "{desc}");
-    with(&mut vcx, &ws, |w, _, cx| w.save_ap(complete(38281), cx));
+    let note = untested_note(Some(&untested)).unwrap();
     big(&mut vcx);
+    // without automatic connecting there is nothing to warn about
+    with(&mut vcx, &ws, |w, _, cx| w.save_ap(ApProfile { auto_connect: false, ..complete(38281) }, cx));
     dialog(&mut vcx, &ws);
     assert!(find(&mut vcx, "\"ap-auto\"").is_some(), "automatic connecting is offered as for any game");
-    assert!(click_id(&mut vcx, "\"ap-cancel\""));
+    assert!(!shows(&mut vcx, note), "no note while it is switched off");
+    close(&mut vcx);
+    // with it, the note stands under the checkbox (the dialog closed above slides out
+    // meanwhile; it never showed the note)
+    with(&mut vcx, &ws, |w, _, cx| w.save_ap(complete(38281), cx));
+    dialog(&mut vcx, &ws);
+    assert!(find(&mut vcx, "\"ap-auto\"").is_some() && shows(&mut vcx, note), "the dialog shows the note");
+    close(&mut vcx);
     // the settings row says it too
     let desc = with(&mut vcx, &ws, |w, _, _| w.ap_room_desc());
     assert!(desc.contains("\"Justin\". ") && desc.ends_with(untested_note(Some(&untested)).unwrap()), "{desc}");

@@ -5,6 +5,7 @@ use crate::theme::Palette;
 use crate::widgets::*;
 use crate::workspace::Workspace;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -698,7 +699,7 @@ fn dialog_now(ws: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                         info = info.child(div().text_xs().text_color(p.dim).child(tr("Automatic connecting for this game is new and not confirmed by players yet. If it does not work, connect in the game as usual.")));
                     }
                     if let Some(note) = untested.filter(|_| f.auto_connect) {
-                        info = info.child(div().min_w_0().text_xs().text_color(p.dim).child(note));
+                        info = info.child(div().min_w_0().text_xs().text_color(p.dim).child(note).test_text(note));
                     }
                 }
                 body = body.child(info);
