@@ -648,14 +648,7 @@ impl Workspace {
         if self.game.is_some() {
             let ap = self.ap.clone();
             let ready = ap.enabled && ap.is_complete();
-            let supported = self.ap_recipe().is_some() || self.ap_entry().is_some();
-            let desc = if ap.enabled && !ap.host.is_empty() {
-                format!("{} {}:{} · {} \"{}\"", tr("Plays in the room at"), ap.host, ap.port, tr("slot"), ap.slot)
-            } else if supported {
-                tr("This profile does not play in an Archipelago room. Set it up to connect the game and use the companion.").to_string()
-            } else {
-                tr("Kastrel does not know how to connect this game to Archipelago yet. You can still enter a room to follow it in the companion.").to_string()
-            };
+            let desc = self.ap_room_desc();
             v.push(Entry::new(
                 Category::ApConnection,
                 Owner::Profile,

@@ -46,6 +46,18 @@ fn find(vcx: &mut VisualTestContext, id: &str) -> Option<Point<Pixels>> {
     controls(vcx).into_iter().find(|(k, _)| k.contains(id)).map(|(_, at)| at)
 }
 
+/// Whether the window's last frame painted `text` where it can be seen.
+fn shows(vcx: &mut VisualTestContext, text: &str) -> bool {
+    vcx.update(|window, _| gpui_kit::base::test_support::texts(window).iter().any(|t| t.visible() && t.text() == text))
+}
+
+/// Close every open dialog: the profile's, and the errors a save without Thunderstore brings up.
+fn close(vcx: &mut VisualTestContext) {
+    vcx.update(|window, cx| gpui_kit::component::WindowExt::close_all_dialogs(window, cx));
+    settle(vcx);
+    assert!(!vcx.update(dialog_open), "a dialog stayed open");
+}
+
 fn click(vcx: &mut VisualTestContext, at: Point<Pixels>) {
     vcx.simulate_click(at, Modifiers::default());
     settle(vcx);
@@ -89,6 +101,8 @@ fn brotato_index() -> String {
         archipelago_game: "Brotato".into(),
         mod_name: "AP-Brotato".into(),
         host_only: true,
+        // untested changes nothing but a note, so every test can share it
+        untested: true,
         mod_version: "1.0.0".into(),
         companions: vec![ConnectCompanion::Thunderstore { package: "Owner-Helper".into() }, ConnectCompanion::Kastrel(ours)],
     };
@@ -400,6 +414,45 @@ fn the_archipelago_mod_is_installed_with_the_profile(cx: &mut TestAppContext) {
         // saving again while it installs queues nothing new
         w.save_ap(complete(38281), cx);
         assert!(w.jobs.iter().filter(|j| j.title.contains("Brotato")).count() == 1, "{jobs}");
+    });
+}
+
+#[gpui::test]
+fn an_untested_game_gets_a_note(cx: &mut TestAppContext) {
+    use crate::archipelago::untested_note;
+    // the decision: only an entry marked untested has the note
+    let tested = Entry { archipelago_game: "Brotato".into(), mod_name: "AP-Brotato".into(), ..Default::default() };
+    let untested = Entry { untested: true, ..tested.clone() };
+    assert!(untested_note(Some(&untested)).is_some_and(|n| n.contains("not been tried") && !n.contains('—') && !n.contains(" - ")));
+    assert!(untested_note(Some(&tested)).is_none());
+    assert!(untested_note(None).is_none());
+    // Brotato's entry is untested: the dialog shows the note under automatic connecting
+    let f = brotato();
+    let (ws, mut vcx) = open(&f, cx);
+    assert!(with(&mut vcx, &ws, |w, _, _| w.ap_untested_note()).is_some());
+    let desc = with(&mut vcx, &ws, |w, _, _| w.ap_room_desc());
+    assert!(desc.starts_with("This profile does not play") && desc.ends_with("connect in the game as usual."), "{desc}");
+    let note = untested_note(Some(&untested)).unwrap();
+    big(&mut vcx);
+    // without automatic connecting there is nothing to warn about
+    with(&mut vcx, &ws, |w, _, cx| w.save_ap(ApProfile { auto_connect: false, ..complete(38281) }, cx));
+    dialog(&mut vcx, &ws);
+    assert!(find(&mut vcx, "\"ap-auto\"").is_some(), "automatic connecting is offered as for any game");
+    assert!(!shows(&mut vcx, note), "no note while it is switched off");
+    close(&mut vcx);
+    // with it, the note stands under the checkbox (the dialog closed above slides out
+    // meanwhile; it never showed the note)
+    with(&mut vcx, &ws, |w, _, cx| w.save_ap(complete(38281), cx));
+    dialog(&mut vcx, &ws);
+    assert!(find(&mut vcx, "\"ap-auto\"").is_some() && shows(&mut vcx, note), "the dialog shows the note");
+    close(&mut vcx);
+    // the settings row says it too
+    let desc = with(&mut vcx, &ws, |w, _, _| w.ap_room_desc());
+    assert!(desc.contains("\"Justin\". ") && desc.ends_with(untested_note(Some(&untested)).unwrap()), "{desc}");
+    // no game, so no entry: no note
+    with(&mut vcx, &ws, |w, _, _| {
+        w.game = None;
+        assert!(w.ap_entry().is_none() && w.ap_untested_note().is_none());
     });
 }
 
